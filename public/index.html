@@ -1,0 +1,670 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>WishBox — Enchanted Gift Wish Draw</title>
+  <meta name="description" content="Create a gift exchange room, collect secret wish lists, and draw matches with an enchanting unwrap experience." />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,500;0,600;0,700;1,500;1,600&family=JetBrains+Mono:wght@500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <!-- Ambient Starlight & Confetti Canvases -->
+  <canvas id="ambient-canvas" class="ambient-canvas" aria-hidden="true"></canvas>
+  <canvas id="confetti-canvas" class="confetti-canvas" aria-hidden="true"></canvas>
+
+  <!-- Subtle Radial Candlelight Atmosphere -->
+  <div class="atmosphere" aria-hidden="true">
+    <div class="orb orb-gold"></div>
+    <div class="orb orb-emerald"></div>
+    <div class="orb orb-berry"></div>
+  </div>
+
+  <!-- Top Navigation Bar -->
+  <header class="topbar">
+    <button id="brand-home-btn" class="brand" type="button" aria-label="Return to WishBox home">
+      <span class="brand-emblem" aria-hidden="true">
+        <svg viewBox="0 0 36 36" fill="none" xmlns="http://www.w3.org/2000/svg">
+          <rect x="6" y="15" width="24" height="16" rx="3" stroke="currentColor" stroke-width="1.7"/>
+          <rect x="4" y="10.5" width="28" height="5" rx="2" stroke="currentColor" stroke-width="1.7"/>
+          <path d="M18 10.5V31" stroke="currentColor" stroke-width="1.7"/>
+          <path d="M18 10.5C15.2 10.5 11.5 8.5 11.5 6.2C11.5 4.4 13 3.5 14.5 4.2C16.2 5 17.4 7.7 18 10.5Z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/>
+          <path d="M18 10.5C20.8 10.5 24.5 8.5 24.5 6.2C24.5 4.4 23 3.5 21.5 4.2C19.8 5 18.6 7.7 18 10.5Z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/>
+        </svg>
+      </span>
+      <span class="brand-text">
+        <span class="brand-name">WishBox</span>
+        <span class="brand-tagline">Gift Wish Atelier</span>
+      </span>
+    </button>
+
+    <div class="topbar-actions">
+      <button id="recent-rooms-btn" class="pill-btn hidden" type="button">
+        <span class="pill-dot"></span>
+        <span>My Rooms</span>
+      </button>
+      <button id="firebase-status-btn" class="pill-btn status-pill" type="button" title="Configure Firebase Firestore connection">
+        <span id="status-dot" class="status-dot demo"></span>
+        <span id="status-label">Demo Mode · Connect Firebase</span>
+      </button>
+    </div>
+  </header>
+
+  <!-- Main Content Shell -->
+  <main class="shell">
+
+    <!-- ==================== VIEW 1: LANDING (CREATE / JOIN) ==================== -->
+    <section id="view-landing" class="view view-landing active" aria-label="Create or join a gift draw room">
+      <div class="hero-grid">
+        <!-- Left: Editorial Hero & Floating 3D Gift Showcase -->
+        <div class="hero-copy">
+          <div class="eyebrow">
+            <span class="eyebrow-star">✦</span>
+            <span>Secret Gift Wish Exchange</span>
+          </div>
+          <h1 class="hero-title">
+            Gather wishes,<br />
+            <em>unwrap a surprise.</em>
+          </h1>
+          <p class="hero-subtitle">
+            Host an effortless gift draw in seconds. Create a room with a secret code, let friends tuck in their gift wishes, and match everyone with one golden click.
+          </p>
+
+          <!-- Floating Gift Centerpiece -->
+          <div class="hero-showcase" aria-hidden="true">
+            <div class="mini-gift-float">
+              <div class="mini-gift-glow"></div>
+              <div class="mini-gift-box">
+                <div class="mini-gift-lid">
+                  <div class="mini-bow">
+                    <span></span><span></span>
+                  </div>
+                </div>
+                <div class="mini-gift-body">
+                  <div class="mini-ribbon-v"></div>
+                  <div class="mini-ribbon-h"></div>
+                  <div class="mini-seal">✦</div>
+                </div>
+              </div>
+              <div class="sparkle s1">✦</div>
+              <div class="sparkle s2">✧</div>
+              <div class="sparkle s3">✦</div>
+            </div>
+            <div class="hero-steps">
+              <div class="hero-step">
+                <span class="step-num">01</span>
+                <div>
+                  <strong>Create or Join</strong>
+                  <p>Share a room code or instant invite link</p>
+                </div>
+              </div>
+              <div class="hero-step">
+                <span class="step-num">02</span>
+                <div>
+                  <strong>Tuck In Wishes</strong>
+                  <p>Each guest privately adds what they’d love</p>
+                </div>
+              </div>
+              <div class="hero-step">
+                <span class="step-num">03</span>
+                <div>
+                  <strong>Match &amp; Unwrap</strong>
+                  <p>No self-draws — everyone reveals their gift mission</p>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Right: Interactive Glass Atelier Card (Create / Join Tabs) -->
+        <div class="glass-card portal-card">
+          <div class="tab-bar" role="tablist" aria-label="Room actions">
+            <button id="tab-join" class="tab-btn active" role="tab" aria-selected="true" aria-controls="panel-join" type="button">
+              Join a Room
+            </button>
+            <button id="tab-create" class="tab-btn" role="tab" aria-selected="false" aria-controls="panel-create" type="button">
+              Create a Room
+            </button>
+            <div class="tab-indicator" aria-hidden="true"></div>
+          </div>
+
+          <!-- JOIN ROOM PANEL -->
+          <div id="panel-join" class="tab-panel active" role="tabpanel" aria-labelledby="tab-join">
+            <form id="join-lookup-form" class="form-stack" novalidate>
+              <div class="field">
+                <label for="join-code-input">Room Code</label>
+                <div class="code-input-wrap">
+                  <input
+                    id="join-code-input"
+                    name="roomCode"
+                    type="text"
+                    class="mono-input"
+                    placeholder="e.g. WINTER-26"
+                    maxlength="20"
+                    autocomplete="off"
+                    spellcheck="false"
+                    required
+                  />
+                  <button id="lookup-room-btn" class="btn btn-gold-outline" type="submit">
+                    Find Room
+                  </button>
+                </div>
+                <p class="field-hint">Enter the code shared by your room host.</p>
+              </div>
+            </form>
+
+            <!-- Room Found Preview + Wish Form -->
+            <div id="join-room-preview" class="room-preview hidden">
+              <div class="preview-header">
+                <div>
+                  <span class="preview-badge" id="preview-status-badge">Open for Wishes</span>
+                  <h2 id="preview-room-name" class="preview-title">Room Name</h2>
+                </div>
+                <span id="preview-room-code" class="code-chip">CODE</span>
+              </div>
+              <div id="preview-meta" class="meta-row"></div>
+              <p id="preview-details" class="preview-details hidden"></p>
+
+              <!-- If already joined on this device -->
+              <div id="already-member-banner" class="notice-banner hidden">
+                <p>Welcome back! You already have a seat in this room.</p>
+                <button id="enter-existing-room-btn" class="btn btn-gold btn-full" type="button">
+                  Enter Room
+                </button>
+              </div>
+
+              <!-- If room is already matched and user isn't in it -->
+              <div id="room-closed-banner" class="notice-banner warning hidden">
+                <p>This room has already drawn matches and is no longer accepting new wishes.</p>
+              </div>
+
+              <!-- Join & Submit Wish Form -->
+              <form id="join-submit-form" class="form-stack hidden" novalidate>
+                <div class="divider-ornament"><span>Your Gift Wish</span></div>
+                <div class="field">
+                  <label for="join-name-input">Your Name <span class="req">*</span></label>
+                  <input
+                    id="join-name-input"
+                    type="text"
+                    placeholder="How friends know you (e.g. Maya)"
+                    maxlength="50"
+                    required
+                  />
+                </div>
+                <div class="field">
+                  <label for="join-wish-input">What would you love for a gift? <span class="req">*</span></label>
+                  <textarea
+                    id="join-wish-input"
+                    rows="3"
+                    placeholder="Describe your gift wish — e.g. A cozy ceramic pour-over coffee dripper, scented cedarwood candle, or a mystery novel!"
+                    maxlength="1000"
+                    required
+                  ></textarea>
+                </div>
+                <div class="field">
+                  <label>Quick Wish Ideas <span class="opt">(optional)</span></label>
+                  <div id="join-wish-items-list" class="wish-chips-editor"></div>
+                  <div class="inline-add-row">
+                    <input
+                      id="join-wish-item-input"
+                      type="text"
+                      placeholder="Add specific idea (e.g. Matcha whisk set)"
+                      maxlength="140"
+                    />
+                    <button id="join-add-item-btn" class="btn btn-ghost-sm" type="button">+ Add</button>
+                  </div>
+                </div>
+                <div class="field">
+                  <label for="join-note-input">Hints, Sizes, Allergies or Link <span class="opt">(optional)</span></label>
+                  <input
+                    id="join-note-input"
+                    type="text"
+                    placeholder="e.g. Prefer warm earth tones, size M, no nuts"
+                    maxlength="400"
+                  />
+                </div>
+                <button id="join-submit-btn" class="btn btn-gold btn-full btn-lg" type="submit">
+                  <span>Tuck Wish into Room</span>
+                  <span class="btn-spark" aria-hidden="true">✦</span>
+                </button>
+              </form>
+            </div>
+
+            <!-- Empty state quick sample action in Demo Mode -->
+            <div id="demo-quick-start" class="demo-tip hidden">
+              <span>Want to try it instantly?</span>
+              <button id="try-sample-room-btn" class="link-btn" type="button">Launch a sample room with 4 friends →</button>
+            </div>
+          </div>
+
+          <!-- CREATE ROOM PANEL -->
+          <div id="panel-create" class="tab-panel" role="tabpanel" aria-labelledby="tab-create">
+            <form id="create-room-form" class="form-stack" novalidate>
+              <div class="field">
+                <label for="create-room-name">Room Name <span class="req">*</span></label>
+                <input
+                  id="create-room-name"
+                  type="text"
+                  placeholder="e.g. Winter Studio Gift Exchange"
+                  maxlength="80"
+                  required
+                />
+              </div>
+
+              <div class="field-row-2">
+                <div class="field">
+                  <label for="create-room-code">Room Code <span class="req">*</span></label>
+                  <div class="code-gen-wrap">
+                    <input
+                      id="create-room-code"
+                      type="text"
+                      class="mono-input"
+                      placeholder="GIFT-2026"
+                      maxlength="20"
+                      autocomplete="off"
+                      spellcheck="false"
+                      required
+                    />
+                    <button id="generate-code-btn" class="icon-btn" type="button" title="Generate festive code" aria-label="Generate random room code">
+                      ✦
+                    </button>
+                  </div>
+                </div>
+
+                <div class="field">
+                  <label for="create-price-range">Price Range <span class="opt">(optional)</span></label>
+                  <input
+                    id="create-price-range"
+                    type="text"
+                    placeholder="e.g. $25 – $50"
+                    maxlength="60"
+                  />
+                </div>
+              </div>
+
+              <div class="quick-chips" aria-label="Suggested price ranges">
+                <button type="button" class="chip-pick" data-price="Under $20">Under $20</button>
+                <button type="button" class="chip-pick" data-price="$25 – $50">$25 – $50</button>
+                <button type="button" class="chip-pick" data-price="$50 – $100">$50 – $100</button>
+                <button type="button" class="chip-pick" data-price="Handmade / No limit">Handmade</button>
+              </div>
+
+              <div class="field">
+                <label for="create-details">Event Details &amp; Notes <span class="opt">(optional)</span></label>
+                <textarea
+                  id="create-details"
+                  rows="2"
+                  placeholder="Exchange date, location, wrapping theme, or special rules..."
+                  maxlength="600"
+                ></textarea>
+              </div>
+
+              <div class="divider-ornament"><span>Room Host</span></div>
+
+              <div class="field">
+                <label for="create-owner-name">Your Name (Host) <span class="req">*</span></label>
+                <input
+                  id="create-owner-name"
+                  type="text"
+                  placeholder="e.g. Clara"
+                  maxlength="50"
+                  required
+                />
+              </div>
+
+              <label class="toggle-row">
+                <input id="create-owner-participates" type="checkbox" checked />
+                <span class="toggle-track" aria-hidden="true"></span>
+                <span class="toggle-copy">
+                  <strong>Include me in the gift draw</strong>
+                  <small>Add my own wish list and draw someone to buy for</small>
+                </span>
+              </label>
+
+              <div id="create-owner-wish-block" class="owner-wish-block">
+                <div class="field">
+                  <label for="create-owner-wish">Your Gift Wish <span class="req">*</span></label>
+                  <textarea
+                    id="create-owner-wish"
+                    rows="2"
+                    placeholder="What would you love to unwrap?"
+                    maxlength="1000"
+                  ></textarea>
+                </div>
+                <div class="field">
+                  <label for="create-owner-note">Extra Hint or Link <span class="opt">(optional)</span></label>
+                  <input
+                    id="create-owner-note"
+                    type="text"
+                    placeholder="Favorite colors, sizes, or notes"
+                    maxlength="400"
+                  />
+                </div>
+              </div>
+
+              <button id="create-submit-btn" class="btn btn-gold btn-full btn-lg" type="submit">
+                <span>Open Gift Room</span>
+                <span class="btn-spark" aria-hidden="true">✦</span>
+              </button>
+            </form>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== VIEW 2: ROOM DASHBOARD ==================== -->
+    <section id="view-room" class="view view-room hidden" aria-label="Gift draw room">
+      <!-- Room Header Banner -->
+      <div class="room-banner glass-card">
+        <div class="room-banner-main">
+          <div class="room-badges">
+            <span id="room-status-pill" class="status-badge open">
+              <span class="pulse-dot"></span>
+              <span id="room-status-text">Collecting Wishes</span>
+            </span>
+            <span id="room-role-pill" class="role-badge hidden">Host</span>
+            <span id="room-price-pill" class="meta-badge hidden"></span>
+          </div>
+          <h1 id="room-title-display" class="room-title">Room Name</h1>
+          <p id="room-details-display" class="room-details hidden"></p>
+        </div>
+
+        <div class="room-share-box">
+          <div class="share-code-block">
+            <span class="share-label">Room Code</span>
+            <div class="share-code-row">
+              <strong id="room-code-display" class="share-code-val">CODE</strong>
+              <button id="copy-code-btn" class="btn btn-ghost-sm" type="button">Copy</button>
+            </div>
+          </div>
+          <button id="copy-link-btn" class="btn btn-gold-outline btn-full" type="button">
+            <span>Share Invite Link</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- Demo Mode Perspective Switcher (ONLY shown in Demo Mode) -->
+      <div id="demo-toolbar" class="demo-toolbar hidden">
+        <div class="demo-toolbar-left">
+          <span class="demo-tag">Demo Sandbox</span>
+          <span class="demo-toolbar-note">Test multi-person draw right here:</span>
+        </div>
+        <div class="demo-toolbar-actions">
+          <button id="demo-add-guest-btn" class="btn btn-ghost-sm" type="button">+ Add Sample Guest</button>
+          <label class="demo-persona-wrap">
+            <span>View as:</span>
+            <select id="demo-persona-select" aria-label="Switch demo participant view"></select>
+          </label>
+        </div>
+      </div>
+
+      <!-- MATCHED STAGE: Interactive 3D Gift Unwrap & Reveal -->
+      <section id="match-stage" class="match-stage hidden" aria-label="Your matched gift wish">
+        <!-- Non-participating Host summary -->
+        <div id="host-spectator-card" class="glass-card spectator-card hidden">
+          <div class="spectator-icon">✦</div>
+          <h2>Matches Have Been Drawn!</h2>
+          <p id="spectator-summary-text">Every participating member has received their own private wish card to unwrap.</p>
+          <p class="spectator-note">As a host-only organizer, pairings stay secret so everyone enjoys the surprise.</p>
+        </div>
+
+        <!-- Sealed Interactive 3D Gift Parcel (Before Unwrap) -->
+        <div id="sealed-gift-stage" class="sealed-gift-stage hidden">
+          <div class="sealed-header">
+            <span class="eyebrow-inline">✦ Your Secret Match Is Ready ✦</span>
+            <h2>Tap the ribbon to unwrap your gift mission</h2>
+            <p>Make sure nobody is peeking over your shoulder!</p>
+          </div>
+
+          <button id="unwrap-gift-btn" class="gift-parcel-trigger" type="button" aria-label="Unwrap your secret gift match">
+            <div class="parcel-aura"></div>
+            <div id="parcel-3d" class="parcel-3d">
+              <div class="parcel-lid">
+                <div class="parcel-lid-ribbon"></div>
+                <div class="parcel-bow">
+                  <span class="bow-loop left"></span>
+                  <span class="bow-loop right"></span>
+                  <span class="bow-knot"></span>
+                </div>
+              </div>
+              <div class="parcel-base">
+                <div class="parcel-ribbon-v"></div>
+                <div class="parcel-ribbon-h"></div>
+                <div class="wax-seal">
+                  <span>OPEN</span>
+                </div>
+              </div>
+            </div>
+            <span class="tap-prompt">Click to Unwrap ✦</span>
+          </button>
+        </div>
+
+        <!-- Revealed Ivory Letterpress Wish Card -->
+        <div id="revealed-wish-card" class="wish-letter hidden">
+          <div class="letter-inner">
+            <div class="letter-top-ornament">
+              <span class="ornament-line"></span>
+              <span class="ornament-emblem">✦ SECRET WISH ASSIGNMENT ✦</span>
+              <span class="ornament-line"></span>
+            </div>
+
+            <div class="letter-actions-top">
+              <button id="toggle-privacy-btn" class="letter-pill-btn" type="button">
+                Hide Screen
+              </button>
+              <button id="copy-mission-btn" class="letter-pill-btn" type="button">
+                Copy Wish
+              </button>
+            </div>
+
+            <div id="letter-secret-content" class="letter-secret-content">
+              <p class="letter-eyebrow">You are preparing a gift for</p>
+              <h2 id="matched-recipient-name" class="recipient-name">Recipient</h2>
+
+              <div class="letter-wish-box">
+                <span class="letter-section-label">Their Wish</span>
+                <p id="matched-recipient-wish" class="recipient-wish-text"></p>
+                <ul id="matched-recipient-items" class="recipient-items-list hidden"></ul>
+              </div>
+
+              <div id="matched-recipient-note-wrap" class="letter-note-box hidden">
+                <span class="letter-section-label">Hints &amp; Preferences</span>
+                <p id="matched-recipient-note"></p>
+              </div>
+
+              <div id="letter-room-reminder" class="letter-reminder"></div>
+            </div>
+
+            <!-- Privacy Curtain Overlay -->
+            <div id="privacy-curtain" class="privacy-curtain hidden">
+              <div class="curtain-seal">✦</div>
+              <p>Match hidden for privacy</p>
+              <button id="reveal-from-curtain-btn" class="btn btn-gold-outline" type="button">Peek Again</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- MAIN ROOM WORKSPACE GRID -->
+      <div class="room-grid">
+        <!-- Left Column: Member List + Owner Match Controls -->
+        <section class="glass-card roster-card" aria-label="Member list and host controls">
+          <div class="card-header">
+            <div>
+              <h2 class="card-title">Member List</h2>
+              <p id="roster-subtitle" class="card-subtitle">Waiting for friends to drop their wishes…</p>
+            </div>
+            <span id="member-count-badge" class="count-badge">0</span>
+          </div>
+
+          <!-- Owner Control Bar -->
+          <div id="owner-controls" class="owner-controls hidden">
+            <div class="owner-control-copy">
+              <strong id="owner-ready-title">Host Match Studio</strong>
+              <p id="owner-ready-desc">Add at least 2 participants to draw random gift matches.</p>
+            </div>
+            <div class="owner-control-buttons">
+              <button id="owner-peek-wishes-btn" class="btn btn-ghost-sm" type="button" title="Toggle viewing submitted wishes">
+                Inspect Wishes
+              </button>
+              <button id="match-now-btn" class="btn btn-gold btn-match" type="button" disabled>
+                <span class="match-btn-icon" aria-hidden="true">✦</span>
+                <span id="match-btn-label">Match Now</span>
+              </button>
+            </div>
+          </div>
+
+          <!-- Members List -->
+          <ul id="member-list" class="member-list"></ul>
+
+          <!-- Empty Roster State -->
+          <div id="empty-roster" class="empty-state hidden">
+            <p>No participants yet. Share your room code so friends can join and submit their gift wishes!</p>
+          </div>
+        </section>
+
+        <!-- Right Column: My Wish Card (Edit while Open / Summary after Match) -->
+        <section class="glass-card my-wish-card" aria-label="Your gift wish">
+          <div class="card-header">
+            <div>
+              <h2 class="card-title" id="my-wish-heading">Your Wish</h2>
+              <p id="my-wish-subtitle" class="card-subtitle">Only visible to the person who draws you.</p>
+            </div>
+            <span id="my-wish-status-tag" class="mini-status">Ready</span>
+          </div>
+
+          <!-- Case 1: User is participating and room is OPEN -> Editable Form -->
+          <form id="edit-wish-form" class="form-stack hidden" novalidate>
+            <div class="field">
+              <label for="edit-name-input">Display Name</label>
+              <input id="edit-name-input" type="text" maxlength="50" required />
+            </div>
+            <div class="field">
+              <label for="edit-wish-input">What You Want</label>
+              <textarea id="edit-wish-input" rows="4" maxlength="1000" required></textarea>
+            </div>
+            <div class="field">
+              <label>Wish Ideas</label>
+              <div id="edit-wish-items-list" class="wish-chips-editor"></div>
+              <div class="inline-add-row">
+                <input id="edit-wish-item-input" type="text" placeholder="Add a wish idea" maxlength="140" />
+                <button id="edit-add-item-btn" class="btn btn-ghost-sm" type="button">+ Add</button>
+              </div>
+            </div>
+            <div class="field">
+              <label for="edit-note-input">Hints / Notes / Link</label>
+              <input id="edit-note-input" type="text" maxlength="400" placeholder="Sizes, favorite colors, allergies..." />
+            </div>
+            <div class="form-actions-row">
+              <button id="save-wish-btn" class="btn btn-gold" type="submit">Save Wish</button>
+              <button id="leave-room-btn" class="btn btn-danger-ghost" type="button">Leave Draw</button>
+            </div>
+          </form>
+
+          <!-- Case 2: User is participating and room is MATCHED -> Locked Summary -->
+          <div id="locked-wish-view" class="locked-wish-view hidden">
+            <div class="locked-pill">✦ Locked for the Draw</div>
+            <p id="locked-wish-text" class="locked-wish-text"></p>
+            <ul id="locked-wish-items" class="recipient-items-list dark hidden"></ul>
+            <p id="locked-wish-note" class="locked-wish-note hidden"></p>
+          </div>
+
+          <!-- Case 3: Host chose not to participate (open room) -> Option to join draw -->
+          <div id="host-join-draw-box" class="host-join-draw-box hidden">
+            <p>You created this room as a host-only organizer. Want to join the exchange and add your own wish?</p>
+            <button id="host-opt-in-btn" class="btn btn-gold-outline" type="button">Join the Gift Draw</button>
+          </div>
+        </section>
+      </div>
+    </section>
+  </main>
+
+  <!-- ==================== MATCH SHUFFLE CINEMATIC OVERLAY ==================== -->
+  <div id="shuffle-overlay" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-label="Drawing secret gift matches">
+    <div class="shuffle-stage">
+      <div class="shuffle-orbit">
+        <div class="orbit-ring r1"></div>
+        <div class="orbit-ring r2"></div>
+        <div class="orbit-gift">✦</div>
+      </div>
+      <div id="shuffle-ticker" class="shuffle-ticker">Shuffling wishes…</div>
+      <p id="shuffle-subtext" class="shuffle-subtext">Ensuring nobody draws their own name</p>
+    </div>
+  </div>
+
+  <!-- ==================== CONFIRM MATCH / REMATCH MODAL ==================== -->
+  <div id="confirm-modal" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="confirm-modal-title">
+    <div class="modal-card glass-card">
+      <div class="modal-emblem">✦</div>
+      <h2 id="confirm-modal-title">Draw Gift Matches?</h2>
+      <p id="confirm-modal-body" class="modal-body"></p>
+      <div class="modal-actions">
+        <button id="confirm-cancel-btn" class="btn btn-ghost" type="button">Cancel</button>
+        <button id="confirm-proceed-btn" class="btn btn-gold" type="button">Draw Matches ✦</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== FIREBASE CONFIG MODAL ==================== -->
+  <div id="firebase-modal" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="firebase-modal-title">
+    <div class="modal-card glass-card modal-wide">
+      <div class="modal-header-row">
+        <div>
+          <h2 id="firebase-modal-title">Firebase Cloud Firestore</h2>
+          <p class="modal-sub">Connect your Firebase Web App config to sync rooms live across devices.</p>
+        </div>
+        <button id="firebase-modal-close" class="icon-btn" type="button" aria-label="Close modal">✕</button>
+      </div>
+
+      <div id="firebase-mode-banner" class="notice-banner"></div>
+
+      <form id="firebase-config-form" class="form-stack">
+        <div class="field">
+          <label for="firebase-json-input">Paste Firebase Config (JSON or JS snippet)</label>
+          <textarea
+            id="firebase-json-input"
+            class="mono-textarea"
+            rows="8"
+            placeholder='{
+  "apiKey": "AIza...",
+  "authDomain": "your-project.firebaseapp.com",
+  "projectId": "your-project",
+  "storageBucket": "your-project.firebasestorage.app",
+  "messagingSenderId": "123456789",
+  "appId": "1:123456789:web:abcdef"
+}'
+          ></textarea>
+          <p class="field-hint">
+            Enable <strong>Anonymous Authentication</strong> and <strong>Cloud Firestore</strong> in your Firebase project, then deploy the included <code>firestore.rules</code>.
+          </p>
+        </div>
+        <div class="modal-actions">
+          <button id="firebase-disconnect-btn" class="btn btn-danger-ghost hidden" type="button">Switch to Demo Mode</button>
+          <button id="firebase-save-btn" class="btn btn-gold" type="submit">Save &amp; Connect</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- ==================== MY ROOMS DRAWER MODAL ==================== -->
+  <div id="rooms-modal" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="rooms-modal-title">
+    <div class="modal-card glass-card">
+      <div class="modal-header-row">
+        <div>
+          <h2 id="rooms-modal-title">Your Recent Rooms</h2>
+          <p class="modal-sub">Jump back into rooms you created or joined on this browser.</p>
+        </div>
+        <button id="rooms-modal-close" class="icon-btn" type="button" aria-label="Close modal">✕</button>
+      </div>
+      <ul id="recent-rooms-list" class="recent-rooms-list"></ul>
+    </div>
+  </div>
+
+  <!-- Toast Container -->
+  <div id="toast-container" class="toast-container" aria-live="polite" aria-atomic="true"></div>
+
+  <script type="module" src="./js/app.js"></script>
+</body>
+</html>
