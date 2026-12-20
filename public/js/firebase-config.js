@@ -15,12 +15,13 @@ export const FIREBASE_CONFIG_STORAGE_KEY = 'wishbox_firebase_config_v1';
  * Run `npx -y firebase-tools@latest apps:sdkconfig WEB <APP_ID>` to retrieve it.
  */
 export const STATIC_FIREBASE_CONFIG = {
-  apiKey: '',
-  authDomain: '',
-  projectId: '',
-  storageBucket: '',
-  messagingSenderId: '',
-  appId: '',
+  apiKey: 'AIzaSyCc3r3wdv9cemYs7uUAcXdTq6ran2vnNXA',
+  authDomain: 'wishbox-gift-draw.firebaseapp.com',
+  projectId: 'wishbox-gift-draw',
+  storageBucket: 'wishbox-gift-draw.firebasestorage.app',
+  messagingSenderId: '607609231468',
+  appId: '1:607609231468:web:c514308b710b0deb5b6049',
+  measurementId: 'G-WFT0K9PGDX',
 };
 
 export function isValidFirebaseConfig(cfg) {
