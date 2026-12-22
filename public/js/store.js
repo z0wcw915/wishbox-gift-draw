@@ -7,6 +7,7 @@
 import { resolveFirebaseConfig } from './firebase-config.js';
 import {
   createDerangement,
+  findDuplicateMembers,
   generateHostKey,
   hashHostKey,
   isValidRoomCode,
@@ -14,6 +15,7 @@ import {
   normalizeRoomCode,
   pickAvatarColor,
   SAMPLE_GUESTS,
+  verifyMatchIntegrity,
 } from './matching.js';
 
 const FIREBASE_SDK_VERSION = '11.6.0';
@@ -21,6 +23,7 @@ const DEMO_DB_KEY = 'wishbox_demo_db_v1';
 const DEMO_UID_KEY = 'wishbox_demo_uid_v1';
 const RECENT_ROOMS_KEY = 'wishbox_recent_rooms_v1';
 const HOST_KEYS_STORAGE_KEY = 'wishbox_host_keys_v1';
+const HOST_MATCHES_STORAGE_KEY = 'wishbox_host_matches_v1';
 
 function sanitizeText(str, maxLen) {
   return String(str || '').trim().slice(0, maxLen);
@@ -89,6 +92,51 @@ export function saveHostKey(rawCode, rawKey) {
   } catch {
     // ignore storage quota issues
   }
+}
+
+function saveLocalHostMatchCache(rawCode, rows) {
+  const code = normalizeRoomCode(rawCode);
+  if (!code || !Array.isArray(rows)) return;
+  try {
+    const raw = localStorage.getItem(HOST_MATCHES_STORAGE_KEY);
+    const map = raw ? JSON.parse(raw) : {};
+    map[code] = { savedAt: Date.now(), rows };
+    localStorage.setItem(HOST_MATCHES_STORAGE_KEY, JSON.stringify(map));
+  } catch {
+    // ignore storage quota issues
+  }
+}
+
+function getLocalHostMatchCache(rawCode) {
+  const code = normalizeRoomCode(rawCode);
+  if (!code) return null;
+  try {
+    const raw = localStorage.getItem(HOST_MATCHES_STORAGE_KEY);
+    const map = raw ? JSON.parse(raw) : {};
+    return map?.[code]?.rows || null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Pick which duplicate member UIDs to remove, keeping the host's current UID first
+ * or the most recently updated entry for each duplicated name.
+ */
+function selectDuplicateUidsToRemove(members, ownerUid) {
+  const { duplicateGroups } = findDuplicateMembers(members);
+  const toRemove = [];
+  for (const group of duplicateGroups) {
+    const sorted = [...group.members].sort((a, b) => {
+      if (a.uid === ownerUid && b.uid !== ownerUid) return -1;
+      if (b.uid === ownerUid && a.uid !== ownerUid) return 1;
+      return (b.updatedAt || b.joinedAt || 0) - (a.updatedAt || a.joinedAt || 0);
+    });
+    for (let i = 1; i < sorted.length; i++) {
+      toRemove.push(sorted[i].uid);
+    }
+  }
+  return toRemove;
 }
 
 /* ============================================================================
@@ -291,18 +339,39 @@ class DemoStore {
     const db = this._readDb();
     const entry = db.rooms[code];
     if (!entry) throw new Error('Room not found.');
-    if (entry.room.status !== 'open') {
-      throw new Error('Cannot remove members after matching.');
-    }
 
     const actor = this.getCurrentUid();
-    if (actor !== targetUid && actor !== entry.room.ownerUid) {
+    const isHost = actor === entry.room.ownerUid;
+    if (actor !== targetUid && !isHost) {
       throw new Error('Only the room host can remove another participant.');
+    }
+    if (entry.room.status !== 'open' && !isHost) {
+      throw new Error('Cannot leave after matching.');
     }
 
     delete entry.members[targetUid];
     delete entry.wishes[targetUid];
+    if (entry.assignments) delete entry.assignments[targetUid];
     this._writeDb(db);
+  }
+
+  async deduplicateMembers(rawCode) {
+    const code = normalizeRoomCode(rawCode);
+    const db = this._readDb();
+    const entry = db.rooms[code];
+    if (!entry) throw new Error('Room not found.');
+    if (entry.room.ownerUid !== this.getCurrentUid()) {
+      throw new Error('Only the room host can remove duplicate entries.');
+    }
+    const members = Object.values(entry.members || {});
+    const removeUids = selectDuplicateUidsToRemove(members, entry.room.ownerUid);
+    for (const uid of removeUids) {
+      delete entry.members[uid];
+      delete entry.wishes[uid];
+      if (entry.assignments) delete entry.assignments[uid];
+    }
+    if (removeUids.length > 0) this._writeDb(db);
+    return removeUids.length;
   }
 
   async addSampleGuest(rawCode) {
@@ -397,14 +466,27 @@ class DemoStore {
       throw new Error('At least 2 participating members are needed to draw matches.');
     }
 
+    const { duplicateGroups } = findDuplicateMembers(participants);
+    if (duplicateGroups.length > 0) {
+      const names = duplicateGroups.map((g) => `"${g.displayName}" (×${g.members.length})`).join(', ');
+      throw new Error(`Duplicate member entries found: ${names}. Remove duplicates first so nobody gifts more than 1 person.`);
+    }
+
     const pairs = createDerangement(participants);
+    const integrity = verifyMatchIntegrity(pairs);
+    if (!integrity.ok) {
+      throw new Error(integrity.issues[0] || 'Could not verify 1-to-1 gift matching.');
+    }
+
     const now = Date.now();
     const nextAssignments = {};
+    const exportRows = [];
 
     for (const { giver, recipient } of pairs) {
       const wishDoc = entry.wishes[recipient.uid] || { wish: 'Surprise me!', wishItems: [], wishNote: '' };
-      nextAssignments[giver.uid] = {
+      const row = {
         giverUid: giver.uid,
+        giverName: giver.name,
         recipientUid: recipient.uid,
         recipientName: recipient.name,
         recipientWish: wishDoc.wish || 'Surprise me!',
@@ -414,14 +496,34 @@ class DemoStore {
         matchedAt: now,
         revealedAt: null,
       };
+      nextAssignments[giver.uid] = row;
+      exportRows.push(row);
     }
 
     entry.assignments = nextAssignments;
     entry.room.status = 'matched';
     entry.room.matchedAt = now;
     entry.room.drawCount = (entry.room.drawCount || 0) + 1;
+    saveLocalHostMatchCache(code, exportRows);
     this._writeDb(db);
     return pairs.length;
+  }
+
+  async getMatchListForOwner(rawCode) {
+    const code = normalizeRoomCode(rawCode);
+    const db = this._readDb();
+    const entry = db.rooms[code];
+    if (!entry) throw new Error('Room not found.');
+    if (entry.room.ownerUid !== this.getCurrentUid()) {
+      throw new Error('Only the room host can export the match list.');
+    }
+    const members = entry.members || {};
+    const rows = Object.values(entry.assignments || {}).map((a) => ({
+      ...a,
+      giverName: a.giverName || members[a.giverUid]?.name || 'Former Member',
+    }));
+    rows.sort((a, b) => a.giverName.localeCompare(b.giverName));
+    return { rows, source: 'demo' };
   }
 
   async markAssignmentRevealed(rawCode) {
@@ -720,12 +822,66 @@ class FirestoreStore {
   }
 
   async removeMember(rawCode, targetUid) {
-    const { doc, writeBatch } = this.sdk;
+    const { doc, getDoc, writeBatch } = this.sdk;
     const code = normalizeRoomCode(rawCode);
+    const roomSnap = await getDoc(doc(this.db, 'rooms', code));
+    const isHost = roomSnap.exists() && roomSnap.data().ownerUid === this.getCurrentUid();
+
     const batch = writeBatch(this.db);
     batch.delete(doc(this.db, 'rooms', code, 'members', targetUid));
     batch.delete(doc(this.db, 'rooms', code, 'wishes', targetUid));
-    await batch.commit();
+    if (isHost) {
+      batch.delete(doc(this.db, 'rooms', code, 'assignments', targetUid));
+    }
+    try {
+      await batch.commit();
+    } catch (err) {
+      if (err?.code === 'permission-denied' && roomSnap.exists() && roomSnap.data().status === 'matched') {
+        throw new Error('Publish the updated firestore.rules in Firebase Console to remove duplicate members from an already-matched room.');
+      }
+      throw err;
+    }
+  }
+
+  async deduplicateMembers(rawCode) {
+    const { collection, doc, getDoc, getDocs, writeBatch } = this.sdk;
+    const code = normalizeRoomCode(rawCode);
+    const roomSnap = await getDoc(doc(this.db, 'rooms', code));
+    if (!roomSnap.exists()) throw new Error('Room not found.');
+    const room = roomSnap.data();
+    if (room.ownerUid !== this.getCurrentUid()) {
+      throw new Error('Only the room host can remove duplicate entries.');
+    }
+
+    const membersSnap = await getDocs(collection(this.db, 'rooms', code, 'members'));
+    const members = [];
+    membersSnap.forEach((d) => {
+      const m = d.data();
+      members.push({
+        ...m,
+        joinedAt: this._toMillis(m.joinedAt),
+        updatedAt: this._toMillis(m.updatedAt),
+      });
+    });
+
+    const removeUids = selectDuplicateUidsToRemove(members, room.ownerUid);
+    if (removeUids.length === 0) return 0;
+
+    const batch = writeBatch(this.db);
+    for (const uid of removeUids) {
+      batch.delete(doc(this.db, 'rooms', code, 'members', uid));
+      batch.delete(doc(this.db, 'rooms', code, 'wishes', uid));
+      batch.delete(doc(this.db, 'rooms', code, 'assignments', uid));
+    }
+    try {
+      await batch.commit();
+    } catch (err) {
+      if (err?.code === 'permission-denied' && room.status === 'matched') {
+        throw new Error('Publish the updated firestore.rules in Firebase Console to clean duplicates in an already-matched room.');
+      }
+      throw err;
+    }
+    return removeUids.length;
   }
 
   async getAllWishesForOwner(rawCode) {
@@ -737,6 +893,43 @@ class FirestoreStore {
       map[d.id] = d.data();
     });
     return map;
+  }
+
+  async getMatchListForOwner(rawCode) {
+    const { collection, getDocs } = this.sdk;
+    const code = normalizeRoomCode(rawCode);
+
+    const membersSnap = await getDocs(collection(this.db, 'rooms', code, 'members'));
+    const membersByUid = {};
+    membersSnap.forEach((d) => {
+      membersByUid[d.id] = d.data();
+    });
+
+    try {
+      const assignsSnap = await getDocs(collection(this.db, 'rooms', code, 'assignments'));
+      const rows = [];
+      assignsSnap.forEach((d) => {
+        const a = d.data();
+        rows.push({
+          ...a,
+          giverName: a.giverName || membersByUid[a.giverUid]?.name || 'Former Member',
+          matchedAt: this._toMillis(a.matchedAt),
+          revealedAt: this._toMillis(a.revealedAt),
+        });
+      });
+      rows.sort((a, b) => a.giverName.localeCompare(b.giverName));
+      if (rows.length > 0) saveLocalHostMatchCache(code, rows);
+      return { rows, source: 'firestore' };
+    } catch (err) {
+      const cached = getLocalHostMatchCache(code);
+      if (cached && cached.length > 0) {
+        return { rows: cached, source: 'local-cache' };
+      }
+      if (err?.code === 'permission-denied') {
+        throw new Error('Publish the updated firestore.rules in Firebase Console so the Room Host can read and export the match list.');
+      }
+      throw err;
+    }
   }
 
   async performMatch(rawCode) {
@@ -762,26 +955,71 @@ class FirestoreStore {
       throw new Error('At least 2 participating members are needed to draw matches.');
     }
 
+    const { duplicateGroups } = findDuplicateMembers(participants);
+    if (duplicateGroups.length > 0) {
+      const names = duplicateGroups.map((g) => `"${g.displayName}" (×${g.members.length})`).join(', ');
+      throw new Error(`Duplicate member entries found: ${names}. Remove duplicates first so nobody gifts more than 1 person.`);
+    }
+
     const wishesByUid = {};
     wishesSnap.forEach((d) => {
       wishesByUid[d.id] = d.data();
     });
 
     const pairs = createDerangement(participants);
+    const integrity = verifyMatchIntegrity(pairs);
+    if (!integrity.ok) {
+      throw new Error(integrity.issues[0] || 'Could not verify 1-to-1 gift matching.');
+    }
+
+    const activeGiverUids = new Set(pairs.map((p) => p.giver.uid));
     const batch = writeBatch(this.db);
 
+    // Clean up any stale assignment docs from removed members so no ghost pairings remain
+    try {
+      const existingAssigns = await getDocs(collection(this.db, 'rooms', code, 'assignments'));
+      existingAssigns.forEach((d) => {
+        if (!activeGiverUids.has(d.id)) {
+          batch.delete(d.ref);
+        }
+      });
+    } catch {
+      // Safe fallback if updated owner-list rule isn't published yet
+    }
+
+    const exportRows = [];
+    const now = Date.now();
     for (const { giver, recipient } of pairs) {
       const wishDoc = wishesByUid[recipient.uid] || { wish: 'Surprise me!', wishItems: [], wishNote: '' };
       const assignRef = doc(this.db, 'rooms', code, 'assignments', giver.uid);
+      const cleanRecipientName = sanitizeText(recipient.name, 50);
+      const cleanRecipientWish = sanitizeText(wishDoc.wish || 'Surprise me!', 1000);
+      const cleanItems = sanitizeWishItems(wishDoc.wishItems);
+      const cleanNote = sanitizeText(wishDoc.wishNote, 400);
+
+      // Keep exact 9 required Firestore fields so matching works with both old & updated rules
       batch.set(assignRef, {
         giverUid: giver.uid,
         recipientUid: recipient.uid,
-        recipientName: sanitizeText(recipient.name, 50),
-        recipientWish: sanitizeText(wishDoc.wish || 'Surprise me!', 1000),
-        recipientWishItems: sanitizeWishItems(wishDoc.wishItems),
-        recipientWishNote: sanitizeText(wishDoc.wishNote, 400),
+        recipientName: cleanRecipientName,
+        recipientWish: cleanRecipientWish,
+        recipientWishItems: cleanItems,
+        recipientWishNote: cleanNote,
         revealed: false,
         matchedAt: serverTimestamp(),
+        revealedAt: null,
+      });
+
+      exportRows.push({
+        giverUid: giver.uid,
+        giverName: sanitizeText(giver.name, 50),
+        recipientUid: recipient.uid,
+        recipientName: cleanRecipientName,
+        recipientWish: cleanRecipientWish,
+        recipientWishItems: cleanItems,
+        recipientWishNote: cleanNote,
+        revealed: false,
+        matchedAt: now,
         revealedAt: null,
       });
     }
@@ -793,6 +1031,7 @@ class FirestoreStore {
     });
 
     await batch.commit();
+    saveLocalHostMatchCache(code, exportRows);
     return pairs.length;
   }
 

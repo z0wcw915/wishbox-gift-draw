@@ -10,12 +10,14 @@ import {
   saveFirebaseConfig,
 } from './firebase-config.js';
 import {
+  findDuplicateMembers,
   generateRoomCode,
   getInitials,
   isValidRoomCode,
   normalizeHostKey,
   normalizeRoomCode,
   resolveAvatarGradient,
+  verifyMatchIntegrity,
 } from './matching.js';
 import { createStore, getRecentRooms, getSavedHostKey } from './store.js';
 
@@ -41,6 +43,8 @@ const state = {
   pendingConfirmAction: null,
   reclaimTargetCode: null,
   autoReclaimAttempted: new Set(),
+  exportMatchRows: [],
+  exportMatchSource: '',
 };
 
 /* ============================================================================
@@ -564,6 +568,8 @@ function renderRoster(room, members, isOwner, isMatched, currentUid) {
     $('roster-subtitle').textContent = `${count} participants ready for the gift wish draw.`;
   }
 
+  const { duplicateGroups, duplicateUids } = findDuplicateMembers(members);
+
   // Owner Controls
   const ownerBar = $('owner-controls');
   ownerBar.classList.toggle('hidden', !isOwner);
@@ -574,9 +580,11 @@ function renderRoster(room, members, isOwner, isMatched, currentUid) {
     const readyDesc = $('owner-ready-desc');
 
     matchBtn.disabled = count < 2;
+    $('owner-export-matches-btn').classList.toggle('hidden', !isMatched);
+
     if (isMatched) {
       readyTitle.textContent = 'Draw Complete';
-      readyDesc.textContent = 'Need a fresh shuffle? You can re-draw all pairings.';
+      readyDesc.textContent = 'Export your match list or re-draw all pairings.';
       matchLabel.textContent = 'Re-Match All';
     } else if (count < 2) {
       readyTitle.textContent = 'Waiting for Participants';
@@ -589,6 +597,17 @@ function renderRoster(room, members, isOwner, isMatched, currentUid) {
     }
 
     $('owner-peek-wishes-btn').textContent = state.ownerInspectingWishes ? 'Hide Wishes' : 'Inspect Wishes';
+  }
+
+  // Duplicate Member Name Warning Banner (Host Only)
+  const dupBanner = $('duplicate-warning-banner');
+  if (isOwner && duplicateGroups.length > 0) {
+    const summary = duplicateGroups.map((g) => `${g.displayName} (×${g.members.length})`).join(', ');
+    $('duplicate-warning-text').textContent =
+      `Found repeated entries: ${summary}. Remove duplicate entries so nobody gifts or receives more than once.`;
+    dupBanner.classList.remove('hidden');
+  } else {
+    dupBanner.classList.add('hidden');
   }
 
   // Member List Rendering
@@ -641,6 +660,12 @@ function renderRoster(room, members, isOwner, isMatched, currentUid) {
       hostTag.textContent = 'Host';
       nameRow.appendChild(hostTag);
     }
+    if (duplicateUids.has(m.uid)) {
+      const dupTag = document.createElement('span');
+      dupTag.className = 'member-tag dup';
+      dupTag.textContent = 'Duplicate';
+      nameRow.appendChild(dupTag);
+    }
     meta.appendChild(nameRow);
 
     const joined = document.createElement('span');
@@ -659,7 +684,7 @@ function renderRoster(room, members, isOwner, isMatched, currentUid) {
     wishPill.textContent = isMatched ? 'Matched ✦' : 'Wish Ready ✓';
     right.appendChild(wishPill);
 
-    if (isOwner && !isMatched && m.uid !== currentUid) {
+    if (isOwner && m.uid !== currentUid) {
       const rmBtn = document.createElement('button');
       rmBtn.type = 'button';
       rmBtn.className = 'member-remove-btn';
@@ -878,19 +903,44 @@ async function handleSaveWish(e) {
 }
 
 async function handleRemoveMember(member) {
+  const isMatched = state.roomData?.status === 'matched';
   openConfirmModal({
     title: `Remove ${member.name}?`,
-    body: 'They will be removed from the member list and can rejoin anytime before you draw matches.',
+    body: isMatched
+      ? 'This removes their duplicate/extra entry from the room. Remember to click "Re-Match All" afterwards so every remaining member has a clean 1-to-1 pairing.'
+      : 'They will be removed from the member list and can rejoin anytime before you draw matches.',
     confirmLabel: 'Remove Member',
     onConfirm: async () => {
       try {
         await state.store.removeMember(state.currentCode, member.uid);
-        showToast(`${member.name} removed from the draw.`);
+        showToast(
+          isMatched
+            ? `${member.name} removed. Click "Re-Match All" to regenerate clean 1-to-1 matches.`
+            : `${member.name} removed from the draw.`
+        );
       } catch (err) {
         showToast(err.message || 'Could not remove member.', 'error');
       }
     },
   });
+}
+
+async function handleDeduplicateMembers() {
+  try {
+    const removed = await state.store.deduplicateMembers(state.currentCode);
+    if (removed === 0) {
+      showToast('No duplicate entries found.');
+      return;
+    }
+    const isMatched = state.roomData?.status === 'matched';
+    showToast(
+      isMatched
+        ? `Removed ${removed} duplicate entry(ies). Click "Re-Match All" for clean 1-to-1 pairings.`
+        : `Removed ${removed} duplicate entry(ies)!`
+    );
+  } catch (err) {
+    showToast(err.message || 'Could not remove duplicate entries.', 'error');
+  }
 }
 
 async function handleLeaveDraw() {
@@ -949,12 +999,33 @@ function handleRequestMatch() {
     return;
   }
 
+  const { duplicateGroups } = findDuplicateMembers(state.members);
   const isRematch = state.roomData?.status === 'matched';
+
+  if (duplicateGroups.length > 0) {
+    const dupSummary = duplicateGroups.map((g) => `${g.displayName} (×${g.members.length})`).join(', ');
+    openConfirmModal({
+      title: 'Clean Duplicate Entries First?',
+      body: `Duplicate names were detected (${dupSummary}), which would make one person gift or receive more than once. Remove the extra duplicates automatically and draw clean 1-to-1 matches?`,
+      confirmLabel: 'Clean Duplicates & Match ✦',
+      onConfirm: async () => {
+        try {
+          const removed = await state.store.deduplicateMembers(state.currentCode);
+          if (removed > 0) showToast(`Cleaned ${removed} duplicate entry(ies).`);
+          await executeMatchWithAnimation();
+        } catch (err) {
+          showToast(err.message || 'Could not clean duplicates.', 'error');
+        }
+      },
+    });
+    return;
+  }
+
   openConfirmModal({
     title: isRematch ? 'Re-Match Everyone?' : 'Draw Secret Gift Matches?',
     body: isRematch
-      ? `This will shuffle all ${count} members into brand-new secret pairings and seal fresh gift boxes.`
-      : `All ${count} members will be randomly paired so nobody draws themselves. Wishes will lock and each person can unwrap their match!`,
+      ? `This will shuffle all ${count} members into brand-new 1-to-1 secret pairings (every person gifts exactly 1 other person) and seal fresh gift boxes.`
+      : `All ${count} members will be randomly paired 1-to-1 so nobody draws themselves and nobody gifts more than 1 person.`,
     confirmLabel: isRematch ? 'Shuffle New Matches ✦' : 'Start Gift Draw ✦',
     onConfirm: () => executeMatchWithAnimation(),
   });
@@ -1076,6 +1147,158 @@ function openReclaimHostModal(code) {
 function closeReclaimHostModal() {
   $('reclaim-host-modal').classList.add('hidden');
   state.reclaimTargetCode = null;
+}
+
+/* ============================================================================
+   Host Match List Verification & Export (CSV / TXT / Copy)
+   ============================================================================ */
+
+function csvEscape(val) {
+  const s = String(val ?? '');
+  if (/[",\r\n]/.test(s)) {
+    return `"${s.replace(/"/g, '""')}"`;
+  }
+  return s;
+}
+
+function buildMatchListCsv(rows, room) {
+  const header = ['No.', 'Giver', 'Recipient', 'Recipient Wish', 'Wish Ideas', 'Hints / Notes', 'Budget', 'Unwrapped'];
+  const lines = [header.map(csvEscape).join(',')];
+  rows.forEach((r, idx) => {
+    lines.push(
+      [
+        idx + 1,
+        r.giverName,
+        r.recipientName,
+        r.recipientWish || '',
+        (r.recipientWishItems || []).join(' ; '),
+        r.recipientWishNote || '',
+        room?.priceRange || '',
+        r.revealed ? 'Yes' : 'No',
+      ]
+        .map(csvEscape)
+        .join(',')
+    );
+  });
+  // Prefix UTF-8 BOM so Excel opens Chinese / Unicode characters cleanly
+  return '\uFEFF' + lines.join('\r\n');
+}
+
+function buildMatchListText(rows, room, hideMySantaUid = null) {
+  const lines = [
+    `=== ${room?.name || 'WishBox'} (${room?.code || ''}) — Match List ===`,
+  ];
+  if (room?.priceRange) lines.push(`Budget: ${room.priceRange}`);
+  if (room?.details) lines.push(`Details: ${room.details}`);
+  lines.push(`Total Pairings: ${rows.length} (1-to-1)`);
+  lines.push('');
+
+  rows.forEach((r, idx) => {
+    const isMySanta = hideMySantaUid && r.recipientUid === hideMySantaUid;
+    const giverLabel = isMySanta ? '[Hidden — Your Secret Santa]' : r.giverName;
+    lines.push(`${idx + 1}. ${giverLabel}  ->  ${r.recipientName}`);
+    lines.push(`   Wish: ${r.recipientWish || ''}`);
+    if (r.recipientWishItems?.length) {
+      lines.push(`   Ideas: ${r.recipientWishItems.join(', ')}`);
+    }
+    if (r.recipientWishNote) {
+      lines.push(`   Hints: ${r.recipientWishNote}`);
+    }
+  });
+  return lines.join('\n');
+}
+
+function downloadFile(filename, content, mimeType) {
+  const blob = new Blob([content], { type: mimeType });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function renderExportMatchTable() {
+  const rows = state.exportMatchRows || [];
+  const hideMySanta = $('export-hide-my-santa').checked;
+  const myUid = state.store.getCurrentUid();
+  const tbody = $('export-matches-tbody');
+  tbody.textContent = '';
+
+  rows.forEach((r, idx) => {
+    const tr = document.createElement('tr');
+    const isMySanta = hideMySanta && r.recipientUid === myUid;
+
+    const tdNum = document.createElement('td');
+    tdNum.textContent = String(idx + 1);
+
+    const tdGiver = document.createElement('td');
+    if (isMySanta) {
+      const span = document.createElement('span');
+      span.className = 'spoiler-blur';
+      span.textContent = 'Hidden (Secret)';
+      tdGiver.appendChild(span);
+    } else {
+      tdGiver.textContent = r.giverName;
+    }
+
+    const tdRecipient = document.createElement('td');
+    tdRecipient.textContent = r.recipientName;
+
+    const tdWish = document.createElement('td');
+    tdWish.className = 'export-wish-cell';
+    const wishParts = [r.recipientWish || ''];
+    if (r.recipientWishItems?.length) wishParts.push(`Ideas: ${r.recipientWishItems.join(', ')}`);
+    if (r.recipientWishNote) wishParts.push(`Hints: ${r.recipientWishNote}`);
+    tdWish.textContent = wishParts.filter(Boolean).join('\n');
+
+    const tdStatus = document.createElement('td');
+    tdStatus.textContent = r.revealed ? 'Unwrapped ✓' : 'Sealed';
+
+    tr.append(tdNum, tdGiver, tdRecipient, tdWish, tdStatus);
+    tbody.appendChild(tr);
+  });
+}
+
+async function openExportMatchesModal() {
+  if (!state.currentCode) return;
+  const btn = $('owner-export-matches-btn');
+  btn.disabled = true;
+  try {
+    const { rows, source } = await state.store.getMatchListForOwner(state.currentCode);
+    state.exportMatchRows = rows;
+    state.exportMatchSource = source;
+
+    const integrity = verifyMatchIntegrity(rows);
+    const { duplicateGroups } = findDuplicateMembers(state.members);
+    const hasProblem = !integrity.ok || duplicateGroups.length > 0;
+
+    const banner = $('export-integrity-banner');
+    banner.className = `notice-banner${hasProblem ? ' warning' : ''}`;
+    if (!hasProblem) {
+      const srcNote = source === 'local-cache' ? ' (from this browser’s saved draw cache)' : '';
+      banner.textContent = `✓ Verified 1-to-1 Match: ${integrity.uniqueGivers} givers → ${integrity.uniqueRecipients} unique recipients (0 duplicates, 0 self-draws)${srcNote}.`;
+    } else {
+      const problems = [...integrity.issues];
+      if (duplicateGroups.length > 0 && problems.length === 0) {
+        problems.push(
+          `Duplicate member names in room: ${duplicateGroups.map((g) => `${g.displayName} (×${g.members.length})`).join(', ')}.`
+        );
+      }
+      banner.textContent = `⚠ Match issue detected: ${problems.join(' ')}`;
+    }
+
+    $('export-fix-row').classList.toggle('hidden', !hasProblem);
+    $('export-hide-my-santa').checked = Boolean(state.myMember);
+    renderExportMatchTable();
+    $('export-matches-modal').classList.remove('hidden');
+  } catch (err) {
+    showToast(err.message || 'Could not load match list for export.', 'error');
+  } finally {
+    btn.disabled = false;
+  }
 }
 
 function openRecentRoomsModal() {
@@ -1293,6 +1516,35 @@ function bindEvents() {
   // Host Controls & My Wish
   $('match-now-btn').addEventListener('click', handleRequestMatch);
   $('owner-peek-wishes-btn').addEventListener('click', handleToggleInspectWishes);
+  $('owner-export-matches-btn').addEventListener('click', openExportMatchesModal);
+  $('dedupe-members-btn').addEventListener('click', handleDeduplicateMembers);
+  $('export-matches-close').addEventListener('click', () => $('export-matches-modal').classList.add('hidden'));
+  $('export-hide-my-santa').addEventListener('change', renderExportMatchTable);
+  $('export-copy-btn').addEventListener('click', () => {
+    const hideUid = $('export-hide-my-santa').checked ? state.store.getCurrentUid() : null;
+    const text = buildMatchListText(state.exportMatchRows, state.roomData, hideUid);
+    copyText(text, 'Match list copied to clipboard!');
+  });
+  $('export-txt-btn').addEventListener('click', () => {
+    const text = buildMatchListText(state.exportMatchRows, state.roomData, null);
+    downloadFile(`wishbox-${state.currentCode}-matches.txt`, text, 'text/plain;charset=utf-8');
+    showToast('Downloaded match list (.txt)!');
+  });
+  $('export-csv-btn').addEventListener('click', () => {
+    const csv = buildMatchListCsv(state.exportMatchRows, state.roomData);
+    downloadFile(`wishbox-${state.currentCode}-matches.csv`, csv, 'text/csv;charset=utf-8');
+    showToast('Downloaded match list (.csv)!');
+  });
+  $('export-fix-rematch-btn').addEventListener('click', async () => {
+    $('export-matches-modal').classList.add('hidden');
+    try {
+      const removed = await state.store.deduplicateMembers(state.currentCode);
+      if (removed > 0) showToast(`Removed ${removed} duplicate entry(ies).`);
+      await executeMatchWithAnimation();
+    } catch (err) {
+      showToast(err.message || 'Could not clean duplicates and re-match.', 'error');
+    }
+  });
   $('edit-wish-form').addEventListener('submit', handleSaveWish);
   $('leave-room-btn').addEventListener('click', handleLeaveDraw);
   $('host-opt-in-btn').addEventListener('click', handleHostOptIn);
@@ -1368,7 +1620,7 @@ function bindEvents() {
   $('rooms-modal-close').addEventListener('click', () => $('rooms-modal').classList.add('hidden'));
 
   // Close Modals on Backdrop Click or Escape
-  for (const id of ['confirm-modal', 'firebase-modal', 'rooms-modal', 'reclaim-host-modal']) {
+  for (const id of ['confirm-modal', 'firebase-modal', 'rooms-modal', 'reclaim-host-modal', 'export-matches-modal']) {
     $(id).addEventListener('click', (e) => {
       if (e.target.id === id) $(id).classList.add('hidden');
     });
@@ -1379,6 +1631,7 @@ function bindEvents() {
       closeReclaimHostModal();
       $('firebase-modal').classList.add('hidden');
       $('rooms-modal').classList.add('hidden');
+      $('export-matches-modal').classList.add('hidden');
     }
   });
 }

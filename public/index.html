@@ -536,11 +536,25 @@
               <button id="owner-peek-wishes-btn" class="btn btn-ghost-sm" type="button" title="Toggle viewing submitted wishes">
                 Inspect Wishes
               </button>
+              <button id="owner-export-matches-btn" class="btn btn-gold-outline btn-sm hidden" type="button" title="View and export full match list">
+                Export Match List
+              </button>
               <button id="match-now-btn" class="btn btn-gold btn-match" type="button" disabled>
                 <span class="match-btn-icon" aria-hidden="true">✦</span>
                 <span id="match-btn-label">Match Now</span>
               </button>
             </div>
+          </div>
+
+          <!-- Duplicate Member Name Warning (Host Only) -->
+          <div id="duplicate-warning-banner" class="duplicate-banner hidden">
+            <div class="duplicate-banner-copy">
+              <strong>Duplicate member names detected</strong>
+              <p id="duplicate-warning-text"></p>
+            </div>
+            <button id="dedupe-members-btn" class="btn btn-gold-outline btn-sm" type="button">
+              Remove Duplicates
+            </button>
           </div>
 
           <!-- Members List -->
@@ -713,6 +727,53 @@
           <button id="reclaim-host-submit" class="btn btn-gold" type="submit">Restore Host Access ✦</button>
         </div>
       </form>
+    </div>
+  </div>
+
+  <!-- ==================== HOST EXPORT MATCH LIST MODAL ==================== -->
+  <div id="export-matches-modal" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="export-matches-title">
+    <div class="modal-card glass-card modal-export">
+      <div class="modal-header-row">
+        <div>
+          <h2 id="export-matches-title">Host Match List &amp; Export</h2>
+          <p class="modal-sub">Verify 1-to-1 gift pairings or export as CSV / TXT.</p>
+        </div>
+        <button id="export-matches-close" class="icon-btn" type="button" aria-label="Close modal">✕</button>
+      </div>
+
+      <div id="export-integrity-banner" class="notice-banner"></div>
+
+      <div class="export-controls-row">
+        <label class="spoiler-check">
+          <input id="export-hide-my-santa" type="checkbox" checked />
+          <span>Hide who drew me (no spoilers)</span>
+        </label>
+        <div class="export-btn-group">
+          <button id="export-copy-btn" class="btn btn-ghost-sm" type="button">Copy List</button>
+          <button id="export-txt-btn" class="btn btn-ghost-sm" type="button">Download TXT</button>
+          <button id="export-csv-btn" class="btn btn-gold btn-sm" type="button">Download CSV</button>
+        </div>
+      </div>
+
+      <div class="export-table-wrap">
+        <table class="export-table">
+          <thead>
+            <tr>
+              <th>#</th>
+              <th>Giver</th>
+              <th>Recipient</th>
+              <th>Gift Wish</th>
+              <th>Status</th>
+            </tr>
+          </thead>
+          <tbody id="export-matches-tbody"></tbody>
+        </table>
+      </div>
+
+      <div id="export-fix-row" class="export-fix-row hidden">
+        <p>Detected an imbalance or duplicate entry in this draw.</p>
+        <button id="export-fix-rematch-btn" class="btn btn-gold" type="button">Clean Duplicates &amp; Re-Match ✦</button>
+      </div>
     </div>
   </div>
 

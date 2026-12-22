@@ -125,33 +125,143 @@ function randomInt(max) {
   return Math.floor(Math.random() * max);
 }
 
+export function normalizeMemberName(name = '') {
+  return String(name || '')
+    .trim()
+    .replace(/\s+/g, ' ')
+    .toLowerCase();
+}
+
+/**
+ * Find members that share the exact same normalized display name (e.g. a person
+ * who accidentally joined twice from two browsers/tabs).
+ */
+export function findDuplicateMembers(members = []) {
+  const byName = new Map();
+  for (const m of members) {
+    const key = normalizeMemberName(m.name);
+    if (!key) continue;
+    if (!byName.has(key)) byName.set(key, []);
+    byName.get(key).push(m);
+  }
+  const duplicateGroups = [];
+  const duplicateUids = new Set();
+  for (const [key, list] of byName.entries()) {
+    if (list.length > 1) {
+      duplicateGroups.push({
+        key,
+        displayName: list[0].name,
+        members: list,
+      });
+      for (const m of list) duplicateUids.add(m.uid);
+    }
+  }
+  return { duplicateGroups, duplicateUids };
+}
+
+/**
+ * Verify that a set of match pairs is a strict 1-to-1 derangement:
+ * - Every giver appears once (nobody gifts more than 1 person)
+ * - Every recipient appears once (nobody receives from more than 1 person)
+ * - Nobody draws themselves (by UID or by normalized name)
+ */
+export function verifyMatchIntegrity(pairs = []) {
+  const issues = [];
+  const giverUidCounts = new Map();
+  const recipientUidCounts = new Map();
+  const giverNameCounts = new Map();
+  const recipientNameCounts = new Map();
+
+  for (const p of pairs) {
+    const gUid = p.giverUid ?? p.giver?.uid ?? '';
+    const rUid = p.recipientUid ?? p.recipient?.uid ?? '';
+    const gName = p.giverName ?? p.giver?.name ?? '';
+    const rName = p.recipientName ?? p.recipient?.name ?? '';
+
+    if (gUid) giverUidCounts.set(gUid, (giverUidCounts.get(gUid) || 0) + 1);
+    if (rUid) recipientUidCounts.set(rUid, (recipientUidCounts.get(rUid) || 0) + 1);
+
+    const gKey = normalizeMemberName(gName);
+    const rKey = normalizeMemberName(rName);
+    if (gKey) giverNameCounts.set(gKey, { name: gName, count: (giverNameCounts.get(gKey)?.count || 0) + 1 });
+    if (rKey) recipientNameCounts.set(rKey, { name: rName, count: (recipientNameCounts.get(rKey)?.count || 0) + 1 });
+
+    if (gUid && rUid && gUid === rUid) {
+      issues.push(`${gName || gUid} was matched to themselves.`);
+    } else if (gKey && rKey && gKey === rKey) {
+      issues.push(`${gName} was matched to a duplicate entry with the same name.`);
+    }
+  }
+
+  for (const [uid, count] of giverUidCounts.entries()) {
+    if (count > 1) issues.push(`Participant (${uid}) is gifting to ${count} people.`);
+  }
+  for (const [uid, count] of recipientUidCounts.entries()) {
+    if (count > 1) issues.push(`Participant (${uid}) is receiving from ${count} people.`);
+  }
+  for (const { name, count } of giverNameCounts.values()) {
+    if (count > 1) issues.push(`"${name}" appears ${count} times as a giver (duplicate member entry).`);
+  }
+  for (const { name, count } of recipientNameCounts.values()) {
+    if (count > 1) issues.push(`"${name}" appears ${count} times as a recipient (duplicate member entry).`);
+  }
+
+  return {
+    ok: issues.length === 0 && pairs.length >= 2,
+    issues,
+    totalPairs: pairs.length,
+    uniqueGivers: giverUidCounts.size,
+    uniqueRecipients: recipientUidCounts.size,
+  };
+}
+
 /**
  * Generate a uniform random derangement so NO participant draws themselves.
  * Every participant gives to exactly 1 other participant and receives from 1.
  *
- * @param {Array<{uid: string}>} participants
+ * @param {Array<{uid: string, name?: string}>} participants
  * @returns {Array<{giver: object, recipient: object}>}
  */
 export function createDerangement(participants) {
-  const n = participants.length;
-  if (n < 2) {
-    throw new Error('At least 2 participants are required to draw matches.');
+  // Defensively deduplicate by UID first
+  const seenUids = new Set();
+  const unique = [];
+  for (const p of participants) {
+    if (!p?.uid || seenUids.has(p.uid)) continue;
+    seenUids.add(p.uid);
+    unique.push(p);
   }
+
+  const n = unique.length;
+  if (n < 2) {
+    throw new Error('At least 2 unique participants are required to draw matches.');
+  }
+
+  const isValidPerm = (perm) =>
+    perm.every((recipientIdx, giverIdx) => {
+      if (recipientIdx === giverIdx) return false;
+      const gName = normalizeMemberName(unique[giverIdx].name);
+      const rName = normalizeMemberName(unique[recipientIdx].name);
+      if (gName && rName && gName === rName) return false;
+      return true;
+    });
 
   // Rejection-sampled Fisher-Yates produces a mathematically uniform derangement
   // in ~e (~2.72) expected attempts for any n >= 2.
-  const indices = participants.map((_, i) => i);
-  for (let attempt = 0; attempt < 64; attempt++) {
+  const indices = unique.map((_, i) => i);
+  for (let attempt = 0; attempt < 128; attempt++) {
     const perm = [...indices];
     for (let i = n - 1; i > 0; i--) {
       const j = randomInt(i + 1);
       [perm[i], perm[j]] = [perm[j], perm[i]];
     }
-    if (perm.every((recipientIdx, giverIdx) => recipientIdx !== giverIdx)) {
-      return perm.map((recipientIdx, giverIdx) => ({
-        giver: participants[giverIdx],
-        recipient: participants[recipientIdx],
+    if (isValidPerm(perm)) {
+      const pairs = perm.map((recipientIdx, giverIdx) => ({
+        giver: unique[giverIdx],
+        recipient: unique[recipientIdx],
       }));
+      const check = verifyMatchIntegrity(pairs);
+      if (check.ok) return pairs;
     }
   }
 
@@ -162,8 +272,8 @@ export function createDerangement(participants) {
     [cycle[i], cycle[j]] = [cycle[j], cycle[i]];
   }
   return cycle.map((recipientIdx, giverIdx) => ({
-    giver: participants[giverIdx],
-    recipient: participants[recipientIdx],
+    giver: unique[giverIdx],
+    recipient: unique[recipientIdx],
   }));
 }
 

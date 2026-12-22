@@ -50,17 +50,19 @@ rules_version = '2';
 //
 // 4. Subcollection: rooms/{roomCode}/assignments
 //    Document ID: {giverUid} (giver's Firebase Auth UID)
-//    Fields (all required; no extraneous fields allowed):
-//      - giverUid: string (1..128 chars, must equal giverUid, immutable)
-//      - recipientUid: string (1..128 chars, MUST NOT equal giverUid — no self-match)
-//      - recipientName: string (1..50 chars) - denormalized recipient display name
-//      - recipientWish: string (1..1000 chars) - denormalized recipient wish
-//      - recipientWishItems: list<string> (0..10 items; each item 1..200 chars)
-//      - recipientWishNote: string (0..400 chars) - denormalized recipient hints
-//      - revealed: bool (false on create/rematch; transitions false -> true once by giver)
-//      - matchedAt: timestamp (== request.time on create/rematch)
-//      - revealedAt: null | timestamp (null when unrevealed; == request.time on unwrap)
-//    Privacy: Strictly readable ONLY by giverUid; list is always denied.
+//    Fields (9 required + 1 optional; no extraneous fields allowed):
+//      - giverUid: string (required, 1..128 chars, must equal giverUid, immutable)
+//      - giverName: string (optional, 1..50 chars) - denormalized giver display name
+//      - recipientUid: string (required, 1..128 chars, MUST NOT equal giverUid — no self-match)
+//      - recipientName: string (required, 1..50 chars) - denormalized recipient display name
+//      - recipientWish: string (required, 1..1000 chars) - denormalized recipient wish
+//      - recipientWishItems: list<string> (required, 0..10 items; each item 1..200 chars)
+//      - recipientWishNote: string (required, 0..400 chars) - denormalized recipient hints
+//      - revealed: bool (required; false on create/rematch; transitions false -> true once by giver)
+//      - matchedAt: timestamp (required; == request.time on create/rematch)
+//      - revealedAt: null | timestamp (required; null when unrevealed; == request.time on unwrap)
+//    Privacy: Readable (get) by giverUid or room owner; listable ONLY by room owner
+//    (for host export and stale assignment cleanup; strictly denied to non-owner guests).
 //
 // 5. Subcollection: rooms/{roomCode}/hostKeys
 //    Document ID: {keyHash} matching ^[0-9a-f]{64}$ (SHA-256 hex digest of roomCode:hostKey)
@@ -340,9 +342,10 @@ service cloud.firestore {
     }
 
     // Validator for rooms/{roomCode}/assignments/{giverUid}
-    // Enforces no self-matching (recipientUid != giverUid) and reveal consistency
+    // Enforces no self-matching (recipientUid != giverUid), optional giverName
+    // (backward-compatible with existing 9-field docs), and reveal consistency
     function isValidAssignment(data, giverUid) {
-      let allowedFields = [
+      let requiredFields = [
         'giverUid',
         'recipientUid',
         'recipientName',
@@ -353,10 +356,23 @@ service cloud.firestore {
         'matchedAt',
         'revealedAt'
       ];
-      return hasRequiredFields(allowedFields) &&
+      let allowedFields = [
+        'giverUid',
+        'giverName',
+        'recipientUid',
+        'recipientName',
+        'recipientWish',
+        'recipientWishItems',
+        'recipientWishNote',
+        'revealed',
+        'matchedAt',
+        'revealedAt'
+      ];
+      return hasRequiredFields(requiredFields) &&
              hasOnlyAllowedFields(allowedFields) &&
              validStringLength(data.giverUid, 1, 128) &&
              data.giverUid == giverUid &&
+             (!('giverName' in data) || validStringLength(data.giverName, 1, 50)) &&
              validStringLength(data.recipientUid, 1, 128) &&
              data.recipientUid != giverUid &&
              validStringLength(data.recipientName, 1, 50) &&
@@ -521,10 +537,11 @@ service cloud.firestore {
                          areImmutableFieldsUnchanged(['uid', 'isOwner', 'joinedAt']) &&
                          request.resource.data.updatedAt == request.time;
 
-        // Participant may leave, or room owner may remove a participant, while room is open
+        // Room owner may remove a participant anytime (including cleaning up duplicate/stale
+        // entries after matching); a participant may self-leave only while the room is open
         allow delete: if isAuthenticated() &&
-                         isRoomOpen(roomCode) &&
-                         (isOwner(memberUid) || isRoomOwner(roomCode));
+                         roomExists(roomCode) &&
+                         (isRoomOwner(roomCode) || (isOwner(memberUid) && isRoomOpen(roomCode)));
       }
 
       // 3. Private Wishes: rooms/{roomCode}/wishes/{memberUid}
@@ -552,19 +569,22 @@ service cloud.firestore {
                          areImmutableFieldsUnchanged(['uid']) &&
                          request.resource.data.updatedAt == request.time;
 
-        // Author or room owner can delete a wish while room is open
+        // Room owner may delete a wish anytime (including cleaning up duplicate/stale entries
+        // after matching); the wish author may self-delete only while the room is open
         allow delete: if isAuthenticated() &&
-                         isRoomOpen(roomCode) &&
-                         (isOwner(memberUid) || isRoomOwner(roomCode));
+                         roomExists(roomCode) &&
+                         (isRoomOwner(roomCode) || (isOwner(memberUid) && isRoomOpen(roomCode)));
       }
 
       // 4. Secret Match Assignments: rooms/{roomCode}/assignments/{giverUid}
       match /assignments/{giverUid} {
-        // Strictly private: only the giver can read who they drew
-        allow get: if isOwner(giverUid) && roomExists(roomCode);
+        // Private: only the giver or the room owner (for host export & stale assignment cleanup) can read
+        allow get: if isAuthenticated() &&
+                      roomExists(roomCode) &&
+                      (isOwner(giverUid) || isRoomOwner(roomCode));
 
-        // Never allow listing assignments
-        allow list: if false;
+        // Only the room owner can list assignments (strictly denied to all non-owner guests)
+        allow list: if isRoomOwner(roomCode);
 
         // Only the room owner creates assignments (batch-compatible with room status update)
         allow create: if isRoomOwner(roomCode) &&
