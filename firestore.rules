@@ -15,15 +15,17 @@ rules_version = '2';
 //      - name: string (1..80 chars) - display name of the gift exchange room
 //      - priceRange: string (0..60 chars) - optional suggested budget text
 //      - details: string (0..600 chars) - optional event notes and rules
-//      - ownerUid: string (1..128 chars, == request.auth.uid on create, immutable)
+//      - ownerUid: string (1..128 chars, == request.auth.uid on create; immutable on
+//        normal owner updates; changeable ONLY via authorized atomic host reclaim)
 //      - ownerName: string (1..50 chars) - host display name
 //      - status: string ('open' on create; 'open' or 'matched' on update)
 //      - drawCount: int (0 on create; 0..1000; monotonically +0 or +1 on update)
 //      - createdAt: timestamp (== request.time on create, immutable)
 //      - matchedAt: null | timestamp (null when 'open'; request.time on draw/rematch,
 //        or unchanged existing timestamp when editing metadata of a 'matched' room)
-//    PII Note: Contains only non-sensitive room metadata. Private wishes and secret
-//    pairings are strictly isolated into subcollections.
+//    PII Note: Contains only non-sensitive room metadata (no secrets/key hashes).
+//    Private wishes, secret pairings, and host recovery key hashes are strictly
+//    isolated into subcollections.
 //
 // 2. Subcollection: rooms/{roomCode}/members
 //    Document ID: {memberUid} (participant's Firebase Auth UID)
@@ -59,6 +61,24 @@ rules_version = '2';
 //      - matchedAt: timestamp (== request.time on create/rematch)
 //      - revealedAt: null | timestamp (null when unrevealed; == request.time on unwrap)
 //    Privacy: Strictly readable ONLY by giverUid; list is always denied.
+//
+// 5. Subcollection: rooms/{roomCode}/hostKeys
+//    Document ID: {keyHash} matching ^[0-9a-f]{64}$ (SHA-256 hex digest of roomCode:hostKey)
+//    Fields (all required; no extraneous fields allowed):
+//      - keyHash: string (64-char lowercase hex SHA-256, must equal {keyHash}, immutable)
+//      - createdByUid: string (1..128 chars, == request.auth.uid on create, immutable)
+//      - createdAt: timestamp (== request.time on create, immutable)
+//    Privacy: Strictly unreadable (get/list denied) to prevent key hash exposure or probing.
+//    Updates are denied; owners rotate keys by creating a new key and deleting the old one.
+//
+// 6. Subcollection: rooms/{roomCode}/hostClaims
+//    Document ID: {claimantUid} (must equal request.auth.uid)
+//    Fields (all required; no extraneous fields allowed):
+//      - uid: string (1..128 chars, must equal claimantUid & request.auth.uid, immutable)
+//      - keyHash: string (64-char lowercase hex SHA-256, must exist in hostKeys)
+//      - claimedAt: timestamp (== request.time on create and update)
+//    Privacy: Strictly unreadable (get/list denied) so keyHash is never exposed.
+//    Used inside an atomic writeBatch alongside rooms/{roomCode}.ownerUid update.
 //
 // ===============================================================
 
@@ -130,8 +150,22 @@ service cloud.firestore {
              roomCode.matches('^[A-Z0-9][A-Z0-9-]{2,19}$');
     }
 
+    function isValidSha256Hex(value) {
+      return value is string &&
+             value.size() == 64 &&
+             value.matches('^[0-9a-f]{64}$');
+    }
+
     function roomPath(roomCode) {
       return /databases/$(database)/documents/rooms/$(roomCode);
+    }
+
+    function hostKeyPath(roomCode, keyHash) {
+      return /databases/$(database)/documents/rooms/$(roomCode)/hostKeys/$(keyHash);
+    }
+
+    function hostClaimPath(roomCode, claimantUid) {
+      return /databases/$(database)/documents/rooms/$(roomCode)/hostClaims/$(claimantUid);
     }
 
     // Pre-write / read-safe parent room existence and fetch
@@ -141,6 +175,12 @@ service cloud.firestore {
 
     function getRoom(roomCode) {
       return get(roomPath(roomCode));
+    }
+
+    // Pre-write host key existence check (strictly validates hex hash before path interpolation)
+    function hostKeyExists(roomCode, keyHash) {
+      return isValidSha256Hex(keyHash) &&
+             exists(hostKeyPath(roomCode, keyHash));
     }
 
     // Batch-compatible post-write parent room existence and fetch (write rules only)
@@ -157,6 +197,13 @@ service cloud.firestore {
       return isAuthenticated() &&
              roomExists(roomCode) &&
              getRoom(roomCode).data.ownerUid == request.auth.uid;
+    }
+
+    // Batch-compatible room owner check (supports creating hostKey in room-creation batch or after)
+    function isRoomOwnerAfter(roomCode) {
+      return isAuthenticated() &&
+             roomExistsAfter(roomCode) &&
+             getRoomAfter(roomCode).data.ownerUid == request.auth.uid;
     }
 
     function isRoomMember(roomCode) {
@@ -324,6 +371,75 @@ service cloud.firestore {
              );
     }
 
+    // Room update Case A: Current room owner updating metadata or performing match transitions
+    function isOwnerRoomUpdate(roomCode) {
+      return isAuthenticated() &&
+             request.auth.uid == resource.data.ownerUid &&
+             isValidRoom(request.resource.data, roomCode) &&
+             areImmutableFieldsUnchanged(['code', 'ownerUid', 'createdAt']) &&
+             isValidRoomUpdateTransition(request.resource.data, resource.data);
+    }
+
+    // Verify post-batch hostClaims/{uid} document data for atomic host ownership reclaim
+    function isValidHostClaimAfterData(roomCode, claim) {
+      return claim is map &&
+             claim.keys().hasAll(['uid', 'keyHash', 'claimedAt']) &&
+             claim.keys().hasOnly(['uid', 'keyHash', 'claimedAt']) &&
+             claim.uid is string &&
+             claim.uid == request.auth.uid &&
+             claim.claimedAt is timestamp &&
+             claim.claimedAt == request.time &&
+             isValidSha256Hex(claim.keyHash) &&
+             hostKeyExists(roomCode, claim.keyHash);
+    }
+
+    // Verify that the caller wrote a fresh, valid host claim in the current atomic writeBatch
+    function hasValidHostClaimProof(roomCode) {
+      let claimPath = hostClaimPath(roomCode, request.auth.uid);
+      return existsAfter(claimPath) &&
+             isValidHostClaimAfterData(roomCode, getAfter(claimPath).data);
+    }
+
+    // Room update Case B: Authorized cross-device host ownership reclaim via atomic writeBatch
+    function isHostReclaimRoomUpdate(roomCode) {
+      return isAuthenticated() &&
+             isValidRoom(request.resource.data, roomCode) &&
+             request.resource.data.diff(resource.data).affectedKeys().hasOnly(['ownerUid']) &&
+             request.resource.data.ownerUid == request.auth.uid &&
+             hasValidHostClaimProof(roomCode);
+    }
+
+    // Validator for rooms/{roomCode}/hostKeys/{keyHash}
+    function isValidHostKey(data, keyHash) {
+      let allowedFields = [
+        'keyHash',
+        'createdByUid',
+        'createdAt'
+      ];
+      return hasRequiredFields(allowedFields) &&
+             hasOnlyAllowedFields(allowedFields) &&
+             isValidSha256Hex(keyHash) &&
+             isValidSha256Hex(data.keyHash) &&
+             data.keyHash == keyHash &&
+             validStringLength(data.createdByUid, 1, 128) &&
+             data.createdAt is timestamp;
+    }
+
+    // Validator for rooms/{roomCode}/hostClaims/{claimantUid}
+    function isValidHostClaim(data, claimantUid) {
+      let allowedFields = [
+        'uid',
+        'keyHash',
+        'claimedAt'
+      ];
+      return hasRequiredFields(allowedFields) &&
+             hasOnlyAllowedFields(allowedFields) &&
+             validStringLength(data.uid, 1, 128) &&
+             data.uid == claimantUid &&
+             isValidSha256Hex(data.keyHash) &&
+             data.claimedAt is timestamp;
+    }
+
     // Assignment update Case A: Room owner performing a re-match (batch-compatible)
     function isOwnerRematchAssignment(roomCode, giverUid) {
       return isRoomOwner(roomCode) &&
@@ -366,12 +482,10 @@ service cloud.firestore {
                        request.resource.data.createdAt == request.time &&
                        request.resource.data.matchedAt == null;
 
-      // Only the room owner can update room metadata or trigger match transitions
-      allow update: if isAuthenticated() &&
-                       request.auth.uid == resource.data.ownerUid &&
-                       isValidRoom(request.resource.data, roomCode) &&
-                       areImmutableFieldsUnchanged(['code', 'ownerUid', 'createdAt']) &&
-                       isValidRoomUpdateTransition(request.resource.data, resource.data);
+      // Case A: Current room owner updates room metadata or triggers match transitions
+      // Case B: Authorized host ownership reclaim via atomic writeBatch with hostClaims proof
+      allow update: if isOwnerRoomUpdate(roomCode) ||
+                       isHostReclaimRoomUpdate(roomCode);
 
       // Only the room owner can delete their room
       allow delete: if isAuthenticated() &&
@@ -465,6 +579,52 @@ service cloud.firestore {
 
         // Only the room owner can delete assignments
         allow delete: if isRoomOwner(roomCode);
+      }
+
+      // 5. Hashed Host Recovery Keys: rooms/{roomCode}/hostKeys/{keyHash}
+      match /hostKeys/{keyHash} {
+        // Strictly unreadable: nobody can read, list, or probe stored key hashes
+        allow read: if false;
+
+        // Room owner registers a SHA-256 host key hash (supports both post-create and atomic room-create batch)
+        allow create: if isRoomOwnerAfter(roomCode) &&
+                         isValidHostKey(request.resource.data, keyHash) &&
+                         request.resource.data.createdByUid == request.auth.uid &&
+                         request.resource.data.createdAt == request.time;
+
+        // Immutable once created; rotate by creating a new key hash and deleting the old one
+        allow update: if false;
+
+        // Only the current room owner can revoke/delete a host key
+        allow delete: if isRoomOwner(roomCode);
+      }
+
+      // 6. Host Ownership Recovery Claims: rooms/{roomCode}/hostClaims/{claimantUid}
+      match /hostClaims/{claimantUid} {
+        // Strictly unreadable: never exposes keyHash to any client
+        allow read: if false;
+
+        // Claimant submits cryptographic proof of a pre-existing hostKey hash
+        allow create: if isOwner(claimantUid) &&
+                         uidUnchanged() &&
+                         roomExists(roomCode) &&
+                         isValidHostClaim(request.resource.data, claimantUid) &&
+                         request.resource.data.claimedAt == request.time &&
+                         hostKeyExists(roomCode, request.resource.data.keyHash);
+
+        // Claimant refreshes their claim (e.g., reclaiming again on a returning device)
+        allow update: if isOwner(claimantUid) &&
+                         uidNotModified() &&
+                         roomExists(roomCode) &&
+                         isValidHostClaim(request.resource.data, claimantUid) &&
+                         areImmutableFieldsUnchanged(['uid']) &&
+                         request.resource.data.claimedAt == request.time &&
+                         hostKeyExists(roomCode, request.resource.data.keyHash);
+
+        // Room owner or claimant may remove a claim document
+        allow delete: if isAuthenticated() &&
+                         roomExists(roomCode) &&
+                         (isRoomOwner(roomCode) || isOwner(claimantUid));
       }
     }
 

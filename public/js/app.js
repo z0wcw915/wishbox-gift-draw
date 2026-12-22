@@ -13,10 +13,11 @@ import {
   generateRoomCode,
   getInitials,
   isValidRoomCode,
+  normalizeHostKey,
   normalizeRoomCode,
   resolveAvatarGradient,
 } from './matching.js';
-import { createStore, getRecentRooms } from './store.js';
+import { createStore, getRecentRooms, getSavedHostKey } from './store.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -38,6 +39,8 @@ const state = {
   privacyHidden: false,
   lastDrawCount: null,
   pendingConfirmAction: null,
+  reclaimTargetCode: null,
+  autoReclaimAttempted: new Set(),
 };
 
 /* ============================================================================
@@ -106,6 +109,7 @@ function setUrlRoomParam(code) {
   const url = new URL(window.location.href);
   if (code) url.searchParams.set('room', code);
   else url.searchParams.delete('room');
+  url.hash = '';
   window.history.replaceState({}, '', url.toString());
 }
 
@@ -279,6 +283,9 @@ function renderJoinPreview(room, alreadyInRoom) {
   closedBanner.classList.toggle('hidden', alreadyInRoom || room.status === 'open');
   joinForm.classList.toggle('hidden', alreadyInRoom || room.status !== 'open');
 
+  const isAlreadyOwner = room.ownerUid === state.store.getCurrentUid();
+  $('preview-reclaim-row').classList.toggle('hidden', isAlreadyOwner);
+
   if (!alreadyInRoom && room.status === 'open') {
     state.joinWishItems = [];
     renderWishChips('join-wish-items-list', state.joinWishItems, removeJoinWishItem);
@@ -333,6 +340,23 @@ function handleRoomSnapshot({ room, members, myMember, myWish, myAssignment }) {
     return;
   }
 
+  const uid = state.store.getCurrentUid();
+  if (room.ownerUid !== uid && !state.autoReclaimAttempted.has(room.code)) {
+    const savedKey = getSavedHostKey(room.code);
+    if (savedKey) {
+      state.autoReclaimAttempted.add(room.code);
+      state.store
+        .claimHostAccess(room.code, savedKey)
+        .then(() => {
+          showToast('Host access automatically restored ✦');
+          enterRoom(room.code);
+        })
+        .catch(() => {
+          // Saved key no longer valid or rules not yet updated; fall through quietly
+        });
+    }
+  }
+
   const prevDrawCount = state.lastDrawCount;
   state.roomData = room;
   state.members = members || [];
@@ -367,6 +391,16 @@ function renderRoomDashboard() {
   $('room-status-text').textContent = isMatched ? 'Matches Drawn' : 'Collecting Wishes';
 
   $('room-role-pill').classList.toggle('hidden', !isOwner);
+
+  const savedHostKey = getSavedHostKey(room.code);
+  const hostBox = $('host-recovery-box');
+  if (isOwner && savedHostKey) {
+    $('host-key-display').textContent = savedHostKey;
+    hostBox.classList.remove('hidden');
+  } else {
+    hostBox.classList.add('hidden');
+  }
+  $('room-reclaim-host-btn').classList.toggle('hidden', isOwner);
 
   const pricePill = $('room-price-pill');
   if (room.priceRange) {
@@ -1023,9 +1057,25 @@ function openFirebaseModal() {
       : 'Currently running in Local Demo Mode (saved in this browser). Paste your Firebase Web App config below to enable live multi-device Firestore sync.';
 
   const saved = getSavedFirebaseConfig();
+  $('session-uid-display').textContent = state.store?.getCurrentUid?.() || '—';
   $('firebase-json-input').value = saved ? JSON.stringify(saved, null, 2) : '';
   $('firebase-disconnect-btn').classList.toggle('hidden', !saved);
   $('firebase-modal').classList.remove('hidden');
+}
+
+function openReclaimHostModal(code) {
+  const normalized = normalizeRoomCode(code);
+  if (!normalized) return;
+  state.reclaimTargetCode = normalized;
+  $('reclaim-room-code-label').textContent = normalized;
+  $('reclaim-host-key-input').value = getSavedHostKey(normalized) || '';
+  $('reclaim-host-modal').classList.remove('hidden');
+  $('reclaim-host-key-input').focus();
+}
+
+function closeReclaimHostModal() {
+  $('reclaim-host-modal').classList.add('hidden');
+  state.reclaimTargetCode = null;
 }
 
 function openRecentRoomsModal() {
@@ -1177,6 +1227,50 @@ function bindEvents() {
     const shareUrl = `${window.location.origin}${window.location.pathname}?room=${encodeURIComponent(state.currentCode)}`;
     copyText(shareUrl, 'Invite link copied! Share it with your friends.');
   });
+  $('copy-host-key-btn').addEventListener('click', () => {
+    const key = state.currentCode ? getSavedHostKey(state.currentCode) : null;
+    if (key) copyText(key, 'Private Host Key copied! Keep it secret.');
+  });
+  $('copy-host-link-btn').addEventListener('click', () => {
+    const key = state.currentCode ? getSavedHostKey(state.currentCode) : null;
+    if (!state.currentCode || !key) return;
+    const hostUrl = `${window.location.origin}${window.location.pathname}?room=${encodeURIComponent(state.currentCode)}#host=${encodeURIComponent(key)}`;
+    copyText(hostUrl, 'Private Host Link copied! Bookmark or save it for yourself.');
+  });
+  $('preview-reclaim-host-btn').addEventListener('click', () => {
+    if (state.lookupRoom?.code) openReclaimHostModal(state.lookupRoom.code);
+  });
+  $('room-reclaim-host-btn').addEventListener('click', () => {
+    if (state.currentCode) openReclaimHostModal(state.currentCode);
+  });
+  $('reclaim-host-close').addEventListener('click', closeReclaimHostModal);
+  $('reclaim-host-cancel').addEventListener('click', closeReclaimHostModal);
+  $('reclaim-host-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const targetCode = state.reclaimTargetCode;
+    const key = normalizeHostKey($('reclaim-host-key-input').value);
+    if (!targetCode || !key) {
+      return showToast('Please enter your Private Host Key.', 'error');
+    }
+    const btn = $('reclaim-host-submit');
+    btn.disabled = true;
+    btn.textContent = 'Verifying…';
+    try {
+      await state.store.claimHostAccess(targetCode, key);
+      closeReclaimHostModal();
+      showToast('Host access restored! ✦');
+      enterRoom(targetCode);
+    } catch (err) {
+      showToast(err.message || 'Could not reclaim host access.', 'error');
+    } finally {
+      btn.disabled = false;
+      btn.textContent = 'Restore Host Access ✦';
+    }
+  });
+  $('copy-uid-btn').addEventListener('click', () => {
+    const uid = state.store?.getCurrentUid?.();
+    if (uid) copyText(uid, 'Session ID copied!');
+  });
 
   // Demo Sandbox Controls
   $('demo-add-guest-btn').addEventListener('click', async () => {
@@ -1274,7 +1368,7 @@ function bindEvents() {
   $('rooms-modal-close').addEventListener('click', () => $('rooms-modal').classList.add('hidden'));
 
   // Close Modals on Backdrop Click or Escape
-  for (const id of ['confirm-modal', 'firebase-modal', 'rooms-modal']) {
+  for (const id of ['confirm-modal', 'firebase-modal', 'rooms-modal', 'reclaim-host-modal']) {
     $(id).addEventListener('click', (e) => {
       if (e.target.id === id) $(id).classList.add('hidden');
     });
@@ -1282,10 +1376,19 @@ function bindEvents() {
   window.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
       closeConfirmModal();
+      closeReclaimHostModal();
       $('firebase-modal').classList.add('hidden');
       $('rooms-modal').classList.add('hidden');
     }
   });
+}
+
+function extractHostKeyFromHash() {
+  const hash = String(window.location.hash || '').replace(/^#/, '');
+  if (!hash) return null;
+  const hashParams = new URLSearchParams(hash);
+  const raw = hashParams.get('host');
+  return raw ? normalizeHostKey(raw) : null;
 }
 
 async function boot() {
@@ -1293,6 +1396,7 @@ async function boot() {
   $('create-room-code').value = generateRoomCode();
   bindEvents();
 
+  const hashHostKey = extractHostKeyFromHash();
   state.store = await createStore();
   updateTopbarStatus();
 
@@ -1300,10 +1404,21 @@ async function boot() {
     showToast(`Firebase error: ${state.store.connectionError}. Using Demo Mode.`, 'error');
   }
 
-  // Deep-link support: ?room=CODE
+  // Deep-link support: ?room=CODE (and optional #host=KEY for private host recovery)
   const params = new URLSearchParams(window.location.search);
   const urlCode = params.get('room');
   if (urlCode) {
+    const normalized = normalizeRoomCode(urlCode);
+    if (hashHostKey && isValidRoomCode(normalized)) {
+      try {
+        await state.store.claimHostAccess(normalized, hashHostKey);
+        showToast('Host access restored via Private Host Link ✦');
+        enterRoom(normalized);
+        return;
+      } catch (err) {
+        showToast(err.message || 'Could not restore host access from link.', 'error');
+      }
+    }
     switchTab('join');
     await lookupRoomByCode(urlCode, { autoEnterIfMember: true });
   }

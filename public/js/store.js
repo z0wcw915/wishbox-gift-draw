@@ -7,7 +7,10 @@
 import { resolveFirebaseConfig } from './firebase-config.js';
 import {
   createDerangement,
+  generateHostKey,
+  hashHostKey,
   isValidRoomCode,
+  normalizeHostKey,
   normalizeRoomCode,
   pickAvatarColor,
   SAMPLE_GUESTS,
@@ -17,6 +20,7 @@ const FIREBASE_SDK_VERSION = '11.6.0';
 const DEMO_DB_KEY = 'wishbox_demo_db_v1';
 const DEMO_UID_KEY = 'wishbox_demo_uid_v1';
 const RECENT_ROOMS_KEY = 'wishbox_recent_rooms_v1';
+const HOST_KEYS_STORAGE_KEY = 'wishbox_host_keys_v1';
 
 function sanitizeText(str, maxLen) {
   return String(str || '').trim().slice(0, maxLen);
@@ -59,6 +63,32 @@ export function rememberRoom({ code, name, role }) {
   const list = getRecentRooms().filter((r) => r.code !== code);
   list.unshift({ code, name, role, visitedAt: Date.now() });
   localStorage.setItem(RECENT_ROOMS_KEY, JSON.stringify(list.slice(0, 12)));
+}
+
+export function getSavedHostKey(rawCode) {
+  const code = normalizeRoomCode(rawCode);
+  if (!code) return null;
+  try {
+    const raw = localStorage.getItem(HOST_KEYS_STORAGE_KEY);
+    const map = raw ? JSON.parse(raw) : {};
+    return typeof map?.[code] === 'string' ? map[code] : null;
+  } catch {
+    return null;
+  }
+}
+
+export function saveHostKey(rawCode, rawKey) {
+  const code = normalizeRoomCode(rawCode);
+  const key = normalizeHostKey(rawKey);
+  if (!code || !key) return;
+  try {
+    const raw = localStorage.getItem(HOST_KEYS_STORAGE_KEY);
+    const map = raw ? JSON.parse(raw) : {};
+    map[code] = key;
+    localStorage.setItem(HOST_KEYS_STORAGE_KEY, JSON.stringify(map));
+  } catch {
+    // ignore storage quota issues
+  }
 }
 
 /* ============================================================================
@@ -188,10 +218,35 @@ class DemoStore {
       };
     }
 
-    db.rooms[code] = { room, members, wishes, assignments: {} };
+    const hostKey = generateHostKey();
+    const keyHash = await hashHostKey(code, hostKey);
+    saveHostKey(code, hostKey);
+
+    db.rooms[code] = { room, members, wishes, assignments: {}, hostKeyHashes: [keyHash] };
     this._writeDb(db);
     rememberRoom({ code, name: room.name, role: 'host' });
-    return room;
+    return { ...room, hostKey, hostKeySaved: true };
+  }
+
+  async claimHostAccess(rawCode, rawHostKey) {
+    const code = normalizeRoomCode(rawCode);
+    const key = normalizeHostKey(rawHostKey);
+    const db = this._readDb();
+    const entry = db.rooms[code];
+    if (!entry) throw new Error('Room not found.');
+
+    const keyHash = await hashHostKey(code, key);
+    const hashes = Array.isArray(entry.hostKeyHashes) ? entry.hostKeyHashes : [];
+    if (!hashes.includes(keyHash)) {
+      throw new Error('Invalid Host Recovery Key for this room.');
+    }
+
+    const uid = this.getCurrentUid();
+    entry.room.ownerUid = uid;
+    saveHostKey(code, key);
+    this._writeDb(db);
+    rememberRoom({ code, name: entry.room.name, role: 'host' });
+    return entry.room;
   }
 
   async joinOrUpdateMember(rawCode, { name, wish, wishItems, wishNote }) {
@@ -434,15 +489,45 @@ class FirestoreStore {
     this.sdk = { ...appMod, ...authMod, ...fsMod };
     const existing = appMod.getApps().find((a) => a.name === 'wishbox-live');
     if (existing) {
-      await appMod.deleteApp(existing);
+      const sameProject =
+        existing.options?.projectId === this.config.projectId &&
+        existing.options?.apiKey === this.config.apiKey;
+      if (sameProject) {
+        this.app = existing;
+      } else {
+        await appMod.deleteApp(existing);
+        this.app = appMod.initializeApp(this.config, 'wishbox-live');
+      }
+    } else {
+      this.app = appMod.initializeApp(this.config, 'wishbox-live');
     }
-    this.app = appMod.initializeApp(this.config, 'wishbox-live');
+
     this.auth = authMod.getAuth(this.app);
     this.db = fsMod.getFirestore(this.app);
 
-    // Sign in anonymously so every guest gets a persistent cryptographic UID
-    const cred = await authMod.signInAnonymously(this.auth);
-    this.uid = cred.user.uid;
+    // Wait for Firebase Auth to restore any existing persisted user BEFORE creating a new anonymous account.
+    if (typeof this.auth.authStateReady === 'function') {
+      await this.auth.authStateReady();
+    } else {
+      await new Promise((resolve) => {
+        const unsub = authMod.onAuthStateChanged(this.auth, () => {
+          unsub();
+          resolve();
+        });
+      });
+    }
+
+    if (this.auth.currentUser) {
+      this.uid = this.auth.currentUser.uid;
+    } else {
+      try {
+        await authMod.setPersistence(this.auth, authMod.browserLocalPersistence);
+      } catch {
+        // Default IndexedDB persistence remains active
+      }
+      const cred = await authMod.signInAnonymously(this.auth);
+      this.uid = cred.user.uid;
+    }
     return this;
   }
 
@@ -529,8 +614,60 @@ class FirestoreStore {
       await batch.commit();
     }
 
+    const hostKey = generateHostKey();
+    saveHostKey(code, hostKey);
+    let hostKeySaved = false;
+    try {
+      const keyHash = await hashHostKey(code, hostKey);
+      await setDoc(doc(this.db, 'rooms', code, 'hostKeys', keyHash), {
+        keyHash,
+        createdByUid: uid,
+        createdAt: serverTimestamp(),
+      });
+      hostKeySaved = true;
+    } catch (err) {
+      // Room creation still succeeds even if hostKeys rule hasn't been published yet.
+      console.warn('Could not persist Host Recovery Key (update firestore.rules to enable cross-device recovery):', err);
+    }
+
     rememberRoom({ code, name: cleanName, role: 'host' });
-    return { code, name: cleanName };
+    return { code, name: cleanName, hostKey, hostKeySaved };
+  }
+
+  async claimHostAccess(rawCode, rawHostKey) {
+    const { doc, getDoc, writeBatch, serverTimestamp } = this.sdk;
+    const code = normalizeRoomCode(rawCode);
+    const key = normalizeHostKey(rawHostKey);
+    const uid = this.getCurrentUid();
+
+    const roomRef = doc(this.db, 'rooms', code);
+    const roomSnap = await getDoc(roomRef);
+    if (!roomSnap.exists()) throw new Error('Room not found.');
+
+    const keyHash = await hashHostKey(code, key);
+    const batch = writeBatch(this.db);
+    batch.set(doc(this.db, 'rooms', code, 'hostClaims', uid), {
+      uid,
+      keyHash,
+      claimedAt: serverTimestamp(),
+    });
+    batch.update(roomRef, {
+      ownerUid: uid,
+    });
+
+    try {
+      await batch.commit();
+    } catch (err) {
+      if (err?.code === 'permission-denied') {
+        throw new Error('Invalid Host Recovery Key (or publish the updated firestore.rules in Firebase Console).');
+      }
+      throw err;
+    }
+
+    const room = roomSnap.data();
+    saveHostKey(code, key);
+    rememberRoom({ code, name: room.name, role: 'host' });
+    return { ...room, ownerUid: uid };
   }
 
   async joinOrUpdateMember(rawCode, { name, wish, wishItems, wishNote }) {

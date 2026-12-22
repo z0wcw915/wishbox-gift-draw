@@ -180,6 +180,12 @@
                 <p>This room has already drawn matches and is no longer accepting new wishes.</p>
               </div>
 
+              <div id="preview-reclaim-row" class="reclaim-row">
+                <button id="preview-reclaim-host-btn" class="link-btn" type="button">
+                  Are you the Room Host? Reclaim Host Access
+                </button>
+              </div>
+
               <!-- Join & Submit Wish Form -->
               <form id="join-submit-form" class="form-stack hidden" novalidate>
                 <div class="divider-ornament"><span>Your Gift Wish</span></div>
@@ -381,6 +387,27 @@
           </div>
           <button id="copy-link-btn" class="btn btn-gold-outline btn-full" type="button">
             <span>Share Invite Link</span>
+          </button>
+
+          <!-- Private Host Recovery Key (Host Only) -->
+          <div id="host-recovery-box" class="host-recovery-box hidden">
+            <div class="host-recovery-head">
+              <span class="share-label">Private Host Key</span>
+              <span class="host-private-tag">Keep Private</span>
+            </div>
+            <div class="share-code-row">
+              <code id="host-key-display" class="host-key-val">WB-XXXX</code>
+              <button id="copy-host-key-btn" class="btn btn-ghost-sm" type="button">Copy</button>
+            </div>
+            <button id="copy-host-link-btn" class="btn btn-ghost-sm btn-full" type="button">
+              Copy Private Host Link
+            </button>
+            <p class="host-recovery-hint">Save this key or link to open Host Controls on another browser or phone.</p>
+          </div>
+
+          <!-- Reclaim Host Access (Non-host view) -->
+          <button id="room-reclaim-host-btn" class="btn btn-ghost-sm btn-full hidden" type="button">
+            I’m the Room Host · Reclaim Access
           </button>
         </div>
       </div>
@@ -620,6 +647,14 @@
 
       <div id="firebase-mode-banner" class="notice-banner"></div>
 
+      <div id="session-uid-box" class="session-uid-box">
+        <div>
+          <span class="share-label">Your Browser Session ID</span>
+          <code id="session-uid-display" class="session-uid-val">—</code>
+        </div>
+        <button id="copy-uid-btn" class="btn btn-ghost-sm" type="button">Copy ID</button>
+      </div>
+
       <form id="firebase-config-form" class="form-stack">
         <div class="field">
           <label for="firebase-json-input">Paste Firebase Config (JSON or JS snippet)</label>
@@ -643,6 +678,39 @@
         <div class="modal-actions">
           <button id="firebase-disconnect-btn" class="btn btn-danger-ghost hidden" type="button">Switch to Demo Mode</button>
           <button id="firebase-save-btn" class="btn btn-gold" type="submit">Save &amp; Connect</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- ==================== RECLAIM HOST ACCESS MODAL ==================== -->
+  <div id="reclaim-host-modal" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="reclaim-host-title">
+    <div class="modal-card glass-card">
+      <div class="modal-header-row">
+        <div>
+          <h2 id="reclaim-host-title">Reclaim Host Access</h2>
+          <p class="modal-sub">Enter the Private Host Key for room <strong id="reclaim-room-code-label">CODE</strong>.</p>
+        </div>
+        <button id="reclaim-host-close" class="icon-btn" type="button" aria-label="Close modal">✕</button>
+      </div>
+      <form id="reclaim-host-form" class="form-stack" novalidate>
+        <div class="field">
+          <label for="reclaim-host-key-input">Host Recovery Key</label>
+          <input
+            id="reclaim-host-key-input"
+            type="text"
+            class="mono-input"
+            placeholder="WB-XXXX-XXXX-XXXX"
+            maxlength="40"
+            autocomplete="off"
+            spellcheck="false"
+            required
+          />
+          <p class="field-hint">You can also open the Private Host Link saved when creating the room.</p>
+        </div>
+        <div class="modal-actions">
+          <button id="reclaim-host-cancel" class="btn btn-ghost" type="button">Cancel</button>
+          <button id="reclaim-host-submit" class="btn btn-gold" type="submit">Restore Host Access ✦</button>
         </div>
       </form>
     </div>

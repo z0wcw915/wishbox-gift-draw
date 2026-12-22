@@ -55,6 +55,44 @@ export function generateRoomCode() {
   return `${word}-${num}`;
 }
 
+const KEY_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+
+/**
+ * Generate a high-entropy Host Recovery Key (e.g., WB-4K9M-7P2X-8N5Q).
+ */
+export function generateHostKey() {
+  const groups = [];
+  for (let g = 0; g < 3; g++) {
+    let part = '';
+    for (let i = 0; i < 4; i++) {
+      part += KEY_ALPHABET[randomInt(KEY_ALPHABET.length)];
+    }
+    groups.push(part);
+  }
+  return `WB-${groups.join('-')}`;
+}
+
+export function normalizeHostKey(raw) {
+  return String(raw || '')
+    .trim()
+    .toUpperCase()
+    .replace(/\s+/g, '');
+}
+
+/**
+ * Compute lowercase hex SHA-256 digest using Web Crypto API.
+ */
+export async function hashHostKey(roomCode, rawHostKey) {
+  const code = normalizeRoomCode(roomCode);
+  const key = normalizeHostKey(rawHostKey);
+  if (!code || !key) {
+    throw new Error('Room code and host key are required.');
+  }
+  const input = new TextEncoder().encode(`${code}:${key}`);
+  const digest = await window.crypto.subtle.digest('SHA-256', input);
+  return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
 export function pickAvatarColor(seed = '') {
   let hash = 0;
   for (let i = 0; i < seed.length; i++) {
