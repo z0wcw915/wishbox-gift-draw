@@ -1512,8 +1512,8 @@ textarea {
 }
 
 /* Host Export Match List Modal */
-.modal-export {
-  max-width: 780px;
+.modal-card.modal-export {
+  max-width: 820px;
   max-height: 88vh;
   display: flex;
   flex-direction: column;
